@@ -1,26 +1,39 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
-const SELF_NAME: &str = "beacon";
+const IDENTIFIER: &str = "com.beacon.desktop";
 
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// A command that never flashes a console window.
+fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 #[derive(Serialize, Clone)]
@@ -35,17 +48,19 @@ struct ProjectInfo {
     /// "static" (a plain index.html folder, served by our own tiny
     /// built-in file server since there's no dev script to run).
     kind: String,
-    /// "npm" | "yarn" | "pnpm" | "bun" — whichever one actually owns this
+    /// "npm" | "yarn" | "pnpm" | "bun", whichever one actually owns this
     /// project, so `<package_manager> run <script>` is used to start it
     /// instead of always assuming npm (a pnpm-workspace script like
     /// `pnpm --filter x dev` still runs fine under `npm run dev`, but a
     /// project that expects `yarn`/`pnpm` semantics for the run itself
     /// needs the real binary). Unused for "static" projects.
     package_manager: String,
+    /// Beacon's own source folder, which it must not launch.
+    is_self: bool,
 }
 
 /// A running static-file-server project. Parallels `RunningProcess` but
-/// there's no OS child process to track — just a background thread we
+/// there's no OS child process to track, just a background thread we
 /// signal to stop via `stop_flag`.
 struct StaticServer {
     port: u16,
@@ -58,7 +73,8 @@ type StaticServerMap = Mutex<HashMap<String, StaticServer>>;
 #[derive(Serialize, Clone)]
 struct RunningInfo {
     path: String,
-    pid: u32,
+    /// `None` for static projects, which run inside Beacon.
+    pid: Option<u32>,
     port: Option<u16>,
     script: String,
     started_at: u64,
@@ -66,7 +82,7 @@ struct RunningInfo {
 
 #[derive(Serialize, Clone)]
 struct StartResult {
-    pid: u32,
+    pid: Option<u32>,
     started_at: u64,
 }
 
@@ -78,11 +94,11 @@ struct ProcStat {
 }
 
 struct RunningProcess {
-    child: Child,
+    pid: u32,
     port: Option<u16>,
     script: String,
     started_at: u64,
-    /// Set just before we deliberately kill this process, so the reader
+    /// Set just before we deliberately kill this process, so the waiter
     /// thread can tell an intentional stop apart from a crash.
     stopping: bool,
     /// Set when the process's own output mentions its port is already
@@ -91,7 +107,6 @@ struct RunningProcess {
 }
 
 type ProcessMap = Mutex<HashMap<String, RunningProcess>>;
-type LastScan = Mutex<HashMap<String, ProjectInfo>>;
 type SysState = Mutex<System>;
 
 #[derive(Serialize, Clone)]
@@ -114,11 +129,23 @@ struct ExitPayload {
     code: Option<i32>,
 }
 
-fn port_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
+/// Finds the port in a server's startup output: a local URL, or a phrase such
+/// as "listening on port 5000".
+fn detect_port(line: &str) -> Option<u16> {
+    static URL: OnceLock<Regex> = OnceLock::new();
+    static PHRASE: OnceLock<Regex> = OnceLock::new();
+    let url = URL.get_or_init(|| {
         Regex::new(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})").unwrap()
-    })
+    });
+    let phrase = PHRASE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:listening|running|started|serving|ready)\b.{0,40}?(?:\bport\s*:?\s*|\s:)(\d{2,5})\b",
+        )
+        .unwrap()
+    });
+    url.captures(line)
+        .or_else(|| phrase.captures(line))
+        .and_then(|c| c[1].parse().ok())
 }
 
 fn port_conflict_regex() -> &'static Regex {
@@ -177,7 +204,7 @@ fn detect_framework(deps: &HashMap<String, serde_json::Value>) -> String {
 // Covers flat layouts, Next.js App Router (with or without a `src/`
 // directory), common monorepo/static-asset conventions, and Tauri
 // desktop apps (whose real icon lives under src-tauri/icons/, not any
-// web-style favicon path — this is also where Beacon's own icon lives).
+// web-style favicon path, this is also where Beacon's own icon lives).
 const FAVICON_DIRS: &[&str] = &[
     "",
     "public/",
@@ -197,7 +224,7 @@ const FAVICON_FILES: &[&str] = &[
 ];
 
 // Skip anything bigger than this rather than reading+base64-encoding a
-// multi-MB brand logo into every scan — a real favicon is always tiny.
+// multi-MB brand logo into every scan, a real favicon is always tiny.
 const MAX_FAVICON_BYTES: u64 = 512 * 1024;
 
 fn read_favicon_bytes(path: &Path) -> Option<Vec<u8>> {
@@ -253,7 +280,7 @@ const HTML_ASSET_FALLBACK_DIRS: &[&str] = &["public/"];
 
 /// Many plain HTML projects (no build step) inline their favicon directly
 /// as a `data:` URI on the `<link rel="icon">` tag rather than shipping a
-/// separate file — or point it at a relative path we didn't already try.
+/// separate file, or point it at a relative path we didn't already try.
 /// Parses `html_path` for that tag and resolves whatever it finds.
 fn favicon_from_html(html_path: &Path, root: &Path) -> Option<String> {
     let html = std::fs::read_to_string(html_path).ok()?;
@@ -284,26 +311,26 @@ fn favicon_from_html(html_path: &Path, root: &Path) -> Option<String> {
 
 // Known "unmodified scaffold" favicons. If a resolved icon's bytes match one
 // of these byte-for-byte, the project never replaced its framework's stock
-// icon — which is exactly why unrelated projects that also never customized
+// icon, which is exactly why unrelated projects that also never customized
 // it end up looking identical in the dashboard. Treated the same as having
 // no favicon at all, so the UI falls back to a colored initial-letter avatar
 // instead of a misleading default logo.
 //
 // The legacy Vite icon is checked directly against this repo's own leftover
 // `public/vite.svg` scaffold file via `include_bytes!` (Beacon itself was
-// originally scaffolded with `npm create vite`) — guaranteed byte-accurate,
+// originally scaffolded with `npm create vite`), guaranteed byte-accurate,
 // no hash to keep in sync. The rest are SHA-256 digests of each tool's
 // official default template asset, computed once from upstream sources.
 const DEFAULT_VITE_SVG_LEGACY: &[u8] = include_bytes!("../../public/vite.svg");
 
 const DEFAULT_FAVICON_HASHES: &[&str] = &[
-    // Vite (current) — create-vite/template-react-ts/public/favicon.svg
+    // Vite (current), create-vite/template-react-ts/public/favicon.svg
     "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
-    // Create React App — cra-template/template/public/logo192.png
+    // Create React App, cra-template/template/public/logo192.png
     "c386396ec70db3608075b5fbfaac4ab1ccaa86ba05a68ab393ec551eb66c3e00",
-    // Create React App — cra-template/template/public/favicon.ico
+    // Create React App, cra-template/template/public/favicon.ico
     "3d10f7da6c603178340081668c4ac5b3ae9743ca9a262ab0fcd312fbb9f48bdd",
-    // Next.js (App Router) — create-next-app/templates/app/ts/app/favicon.ico
+    // Next.js (App Router), create-next-app/templates/app/ts/app/favicon.ico
     "c28fdd2a4f31e2dc64f653962286da5c82a4cdfc518b242d32812c624e9a19a4",
 ];
 
@@ -317,7 +344,7 @@ fn is_default_scaffold_icon(bytes: &[u8]) -> bool {
 }
 
 /// Turns favicon bytes into a data URI, unless they're an unmodified
-/// default scaffold icon — in which case this returns `None` so the caller
+/// default scaffold icon, in which case this returns `None` so the caller
 /// keeps looking (or falls back to no icon at all).
 fn favicon_data_uri(bytes: Vec<u8>, path: &Path) -> Option<String> {
     if is_default_scaffold_icon(&bytes) {
@@ -339,7 +366,7 @@ fn find_favicon(dir: &Path) -> Option<String> {
         }
     }
     // Fall back to parsing an inline/relative <link rel="icon"> straight
-    // out of the HTML — very common for simple static projects.
+    // out of the HTML, very common for simple static projects.
     for candidate in ["index.html", "public/index.html"] {
         if let Some(icon) = favicon_from_html(&dir.join(candidate), dir) {
             return Some(icon);
@@ -348,34 +375,46 @@ fn find_favicon(dir: &Path) -> Option<String> {
     None
 }
 
+const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+
 /// Figures out which package manager actually owns this project, so it can
 /// be started with the right binary instead of always assuming npm.
 /// Corepack's `packageManager` field in package.json (e.g. "pnpm@9.15.4")
 /// is authoritative when present; otherwise fall back to whichever
 /// lockfile is on disk.
-fn detect_package_manager(dir: &Path, pkg: &serde_json::Value) -> String {
-    if let Some(pm) = pkg.get("packageManager").and_then(|v| v.as_str()) {
-        if let Some(name) = pm.split('@').next() {
-            if !name.is_empty() {
-                return name.to_string();
-            }
-        }
+fn detect_package_manager(dir: &Path, pkg: &serde_json::Value) -> Option<String> {
+    let declared = pkg
+        .get("packageManager")
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.split('@').next())
+        .filter(|name| PACKAGE_MANAGERS.contains(name));
+    if let Some(name) = declared {
+        return Some(name.to_string());
     }
-    if dir.join("pnpm-lock.yaml").is_file() {
-        "pnpm".to_string()
-    } else if dir.join("yarn.lock").is_file() {
-        "yarn".to_string()
-    } else if dir.join("bun.lockb").is_file() || dir.join("bun.lock").is_file() {
-        "bun".to_string()
-    } else {
-        "npm".to_string()
-    }
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lockb", "bun"),
+        ("bun.lock", "bun"),
+        ("package-lock.json", "npm"),
+    ]
+    .iter()
+    .find(|(file, _)| dir.join(file).is_file())
+    .map(|(_, name)| name.to_string())
+}
+
+fn read_package_json(dir: &Path) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn is_beacon_source(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("src-tauri/tauri.conf.json"))
+        .is_ok_and(|conf| conf.contains(IDENTIFIER))
 }
 
 fn read_project(dir: &Path) -> Option<ProjectInfo> {
-    let pkg_path = dir.join("package.json");
-    let raw = std::fs::read_to_string(&pkg_path).ok()?;
-    let pkg: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let pkg = read_package_json(dir)?;
 
     let mut deps: HashMap<String, serde_json::Value> = HashMap::new();
     for key in ["dependencies", "devDependencies"] {
@@ -401,13 +440,13 @@ fn read_project(dir: &Path) -> Option<ProjectInfo> {
         .find(|s| scripts.contains_key(**s))
         .map(|s| s.to_string());
 
-    // Use the actual folder name rather than package.json's "name" field —
+    // Use the actual folder name rather than package.json's "name" field,
     // that field is often stale (set once at scaffold time) or a scoped/
     // slugified value that no longer matches what's on disk, which confuses
     // users who renamed the folder after creating the project.
     let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
 
-    let package_manager = detect_package_manager(dir, &pkg);
+    let package_manager = detect_package_manager(dir, &pkg).unwrap_or_else(|| "npm".to_string());
 
     Some(ProjectInfo {
         name,
@@ -418,10 +457,49 @@ fn read_project(dir: &Path) -> Option<ProjectInfo> {
         favicon: find_favicon(dir),
         kind: "npm".to_string(),
         package_manager,
+        is_self: is_beacon_source(dir),
     })
 }
 
-/// A plain folder with an index.html and no package.json — a static
+/// The package at `dir`, plus the runnable packages nested inside it when it is
+/// a workspace root or has no dev script of its own.
+fn read_package_tree(dir: &Path, excluded: &HashSet<String>) -> Vec<ProjectInfo> {
+    let Some(root) = read_project(dir) else {
+        return Vec::new();
+    };
+    let is_workspace = dir.join("pnpm-workspace.yaml").is_file()
+        || read_package_json(dir).is_some_and(|pkg| pkg.get("workspaces").is_some());
+    if !is_workspace && root.dev_script.is_some() {
+        return vec![root];
+    }
+
+    let mut nested = scan_dir(dir, 3, excluded);
+    nested.retain(|p| p.kind == "npm" && p.dev_script.is_some());
+    if nested.is_empty() {
+        return vec![root];
+    }
+
+    let keep_root = root.dev_script.is_some();
+    let only_child = !keep_root && nested.len() == 1;
+    for project in nested.iter_mut() {
+        // Workspace members share the root's lockfile.
+        let path = Path::new(&project.path);
+        if read_package_json(path).and_then(|pkg| detect_package_manager(path, &pkg)).is_none() {
+            project.package_manager = root.package_manager.clone();
+        }
+        project.name = if only_child {
+            root.name.clone()
+        } else {
+            format!("{} ({})", root.name, project.name)
+        };
+    }
+    if keep_root {
+        nested.insert(0, root);
+    }
+    nested
+}
+
+/// A plain folder with an index.html and no package.json, a static
 /// HTML/CSS/JS site with no build tooling, started via our own tiny
 /// built-in file server rather than `npm run <script>`.
 fn read_static_project(dir: &Path) -> Option<ProjectInfo> {
@@ -438,11 +516,12 @@ fn read_static_project(dir: &Path) -> Option<ProjectInfo> {
         favicon: find_favicon(dir),
         kind: "static".to_string(),
         package_manager: "npm".to_string(),
+        is_self: false,
     })
 }
 
 // Folder names that are meaningful inside a project but say nothing on
-// their own in a flat dashboard list — two unrelated repos that both use
+// their own in a flat dashboard list, two unrelated repos that both use
 // a frontend/backend split would otherwise show two identically-named
 // "frontend" cards. Matched case-insensitively against the literal
 // subfolder name.
@@ -460,7 +539,7 @@ fn normalize_path(p: &Path) -> String {
 }
 
 /// Counts `dir`'s immediate subdirectories, ignoring node_modules and
-/// dotfolders — used to tell a single-project "wrapper" folder (a couple
+/// dotfolders, used to tell a single-project "wrapper" folder (a couple
 /// of items: the real code + maybe a README/notes file) apart from a
 /// category folder that just happens to hold only one npm project among
 /// many non-npm siblings.
@@ -483,26 +562,26 @@ fn count_subdirs(dir: &Path) -> usize {
 /// projects found directly within `dir`'s subtree (not including `dir`
 /// itself, which the caller already checked).
 ///
-/// A folder with its own package.json is always treated as an npm
-/// project leaf — no further recursion. Otherwise we recurse *first*
+/// A folder with its own package.json is an npm project (see
+/// `read_package_tree` for workspaces). Otherwise we recurse *first*
 /// (when depth allows) and only fall back to treating `dir` itself as a
 /// static (index.html) project if recursion turned up nothing deeper.
 /// This matters because a category folder (e.g. "HTML CSS JS Projects"
 /// holding 30 unrelated demo folders) can itself have a stray top-level
-/// index.html — a landing/index page for the whole collection — which
+/// index.html, a landing/index page for the whole collection, which
 /// must not shadow the real projects nested one level below it.
 ///
 /// If `dir` has no package.json of its own, its subtree contains exactly
 /// one project nested deeper inside it, AND `dir` itself is a tight
-/// single-purpose wrapper (few subdirectories — e.g. a folder named
+/// single-purpose wrapper (few subdirectories, e.g. a folder named
 /// "Veloci" whose real npm root ended up at "Veloci/app"), that project
-/// is renamed to `dir`'s own folder name — that's almost always the
+/// is renamed to `dir`'s own folder name, that's almost always the
 /// meaningful, user-chosen project name, whereas the deeply nested
 /// folder ("app", "frontend", a lowercase slug, ...) is just scaffold
 /// structure. The subdirectory-count check keeps this from misfiring on
 /// a real category folder that just happens to contain only one project
 /// among many unrelated siblings.
-fn scan_dir(dir: &Path, depth: u32, excluded: &std::collections::HashSet<String>) -> Vec<ProjectInfo> {
+fn scan_dir(dir: &Path, depth: u32, excluded: &HashSet<String>) -> Vec<ProjectInfo> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return found;
@@ -522,9 +601,7 @@ fn scan_dir(dir: &Path, depth: u32, excluded: &std::collections::HashSet<String>
             continue;
         }
         if path.join("package.json").is_file() {
-            if let Some(info) = read_project(&path) {
-                found.push(info);
-            }
+            found.extend(read_package_tree(&path, excluded));
             continue;
         }
         let mut nested = if depth > 1 {
@@ -541,7 +618,7 @@ fn scan_dir(dir: &Path, depth: u32, excluded: &std::collections::HashSet<String>
                 nested[0].name = name.clone();
             } else if nested.len() > 1 {
                 // Several sibling projects under one wrapper folder (e.g. a
-                // frontend/backend split) — a generically-named one on its
+                // frontend/backend split), a generically-named one on its
                 // own is ambiguous once it's flattened into the dashboard's
                 // single project list, so tag it with the wrapper's name.
                 for project in nested.iter_mut() {
@@ -556,36 +633,32 @@ fn scan_dir(dir: &Path, depth: u32, excluded: &std::collections::HashSet<String>
     found
 }
 
+// Async so a large folder never blocks the window.
 #[tauri::command]
-fn scan_projects(app: AppHandle, root: String, excluded: Vec<String>) -> Result<Vec<ProjectInfo>, String> {
+async fn scan_projects(root: String, excluded: Vec<String>) -> Result<Vec<ProjectInfo>, String> {
     let root_path = Path::new(&root);
     if !root_path.is_dir() {
         return Err(format!("Folder not found: {}", root));
     }
-    let excluded_set: std::collections::HashSet<String> =
+    let excluded_set: HashSet<String> =
         excluded.iter().map(|p| normalize_path(Path::new(p))).collect();
 
     let mut results = Vec::new();
     // The chosen folder may itself be a project rather than a folder of projects.
     if root_path.join("package.json").is_file() {
-        if let Some(info) = read_project(root_path) {
-            results.push(info);
-        }
+        results.extend(read_package_tree(root_path, &excluded_set));
     } else if let Some(info) = read_static_project(root_path) {
         results.push(info);
     }
     // Deep enough to handle "category / wrapper-folder / actual-project"
     // layouts (common when a project's real root got nested a level
-    // deeper than its containing folder) without being a real perf cost —
+    // deeper than its containing folder) without being a real perf cost,
     // node_modules and dotfolders are always skipped.
     results.extend(scan_dir(root_path, 5, &excluded_set));
-    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-
-    let last_scan: State<'_, LastScan> = app.state();
-    let mut map = last_scan.lock().unwrap();
-    for info in &results {
-        map.insert(info.path.clone(), info.clone());
-    }
+    // A workspace chosen as the root is found by both passes; keep the first.
+    let mut seen = HashSet::new();
+    results.retain(|p| seen.insert(p.path.clone()));
+    results.sort_by_key(|p| p.name.to_lowercase());
 
     Ok(results)
 }
@@ -595,101 +668,116 @@ fn scan_projects(app: AppHandle, root: String, excluded: Vec<String>) -> Result<
 /// port briefly on a background thread before telling the frontend it's
 /// ready, so a click on "Open"/"Preview" is less likely to land on a bare
 /// connection refusal. Bounded so a port that never becomes reachable some
-/// other way doesn't leave the UI stuck at "detecting port…" forever — it's
+/// other way doesn't leave the UI stuck at "detecting port…" forever, it's
 /// still announced once the window elapses, just without that extra
 /// confidence. Re-checks that the project is still running before emitting,
 /// so a project that crashed mid-verification doesn't get resurrected by a
 /// stale port event racing the exit event.
 fn spawn_port_verifier(app: AppHandle, path: String, port: u16) {
     std::thread::spawn(move || {
-        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        // Newer Node resolves `localhost` to ::1 first, so try both loopbacks.
+        let addrs: [SocketAddr; 2] = [
+            ([127, 0, 0, 1], port).into(),
+            ([0, 0, 0, 0, 0, 0, 0, 1], port).into(),
+        ];
         let deadline = Instant::now() + Duration::from_secs(6);
-        loop {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
+        while Instant::now() < deadline
+            && !addrs
+                .iter()
+                .any(|a| TcpStream::connect_timeout(a, Duration::from_millis(250)).is_ok())
+        {
             std::thread::sleep(Duration::from_millis(300));
         }
-        let still_running = {
-            let state: State<'_, ProcessMap> = app.state();
-            let running = state.lock().unwrap().contains_key(&path);
-            running
-        };
+        let still_running = app.state::<ProcessMap>().lock().unwrap().contains_key(&path);
         if still_running {
             let _ = app.emit("project-port", PortPayload { path, port });
         }
     });
 }
 
-fn spawn_reader_threads(app: &AppHandle, child: &mut Child, path: &str) {
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    for pipe in [
-        stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let app = app.clone();
-        let path = path.to_string();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(pipe);
-            for raw_line in reader.lines().map_while(Result::ok) {
-                let line = strip_ansi(&raw_line);
-                if let Some(caps) = port_regex().captures(&line) {
-                    if let Ok(port) = caps[1].parse::<u16>() {
-                        let should_verify = {
-                            let state: State<'_, ProcessMap> = app.state();
-                            let mut map = state.lock().unwrap();
-                            match map.get_mut(&path) {
-                                Some(proc) if proc.port.is_none() => {
-                                    proc.port = Some(port);
-                                    true
-                                }
-                                _ => false,
-                            }
-                        };
-                        if should_verify {
-                            spawn_port_verifier(app.clone(), path.clone(), port);
-                        }
-                    }
-                }
-                if port_conflict_regex().is_match(&line) {
-                    let state: State<'_, ProcessMap> = app.state();
-                    let mut map = state.lock().unwrap();
-                    if let Some(proc) = map.get_mut(&path) {
-                        proc.port_conflict = true;
-                    }
-                }
-                let _ = app.emit("project-log", LogPayload { path: path.clone(), line });
-            }
-            // Pipe closed — the process is exiting. Only the stdout-side
-            // cleanup matters; whichever thread gets here first wins.
-            let state: State<'_, ProcessMap> = app.state();
-            let mut map = state.lock().unwrap();
-            if let Some(mut proc) = map.remove(&path) {
-                let status = proc.child.wait().ok();
-                let unexpected = !proc.stopping;
-                let reason = if proc.port_conflict {
-                    Some("port_conflict".to_string())
-                } else if unexpected {
-                    Some("crashed".to_string())
-                } else {
-                    None
-                };
-                let code = status.and_then(|s| s.code());
-                let _ = app.emit(
-                    "project-exited",
-                    ExitPayload { path: path.clone(), unexpected, reason, code },
-                );
-            }
-        });
+fn handle_output_line(app: &AppHandle, path: &str, line: String) {
+    let mut found_port = None;
+    if let Some(proc) = app.state::<ProcessMap>().lock().unwrap().get_mut(path) {
+        if proc.port.is_none() {
+            proc.port = detect_port(&line);
+            found_port = proc.port;
+        }
+        if port_conflict_regex().is_match(&line) {
+            proc.port_conflict = true;
+        }
     }
+    if let Some(port) = found_port {
+        spawn_port_verifier(app.clone(), path.to_string(), port);
+    }
+    let _ = app.emit("project-log", LogPayload { path: path.to_string(), line });
+}
+
+/// Forwards one output pipe to the UI. Reads bytes rather than `lines()`
+/// because Windows tools often print in the OEM code page, not UTF-8.
+fn spawn_reader(app: AppHandle, path: String, pipe: impl Read + Send + 'static, done: mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut buf = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+            let line = strip_ansi(String::from_utf8_lossy(&buf).trim_end());
+            handle_output_line(&app, &path, line);
+            buf.clear();
+        }
+        let _ = done.send(());
+    });
+}
+
+/// Reports the exit once the process ends. The readers get a moment to drain
+/// first, but not forever: grandchildren can keep the pipes open.
+fn spawn_waiter(app: AppHandle, path: String, mut child: Child, drained: mpsc::Receiver<()>) {
+    std::thread::spawn(move || {
+        let code = child.wait().ok().and_then(|status| status.code());
+        for _ in 0..2 {
+            if drained.recv_timeout(Duration::from_secs(1)).is_err() {
+                break;
+            }
+        }
+        let removed = app.state::<ProcessMap>().lock().unwrap().remove(&path);
+        let Some(proc) = removed else { return };
+        let unexpected = !proc.stopping;
+        let reason = if proc.port_conflict {
+            Some("port_conflict".to_string())
+        } else if unexpected {
+            Some("crashed".to_string())
+        } else {
+            None
+        };
+        let _ = app.emit("project-exited", ExitPayload { path, unexpected, reason, code });
+    });
+}
+
+fn port_flag_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:cross-env\s+(?:\w+=\S+\s+)+)?(?:npx\s+)?(?:vite(?:\s+(?:dev|serve|preview)\b|\s+-|\s*$)|next\s+(?:dev|start)\b|astro\s+(?:dev|preview)\b|nuxi?\s+dev\b|ng\s+serve\b|webpack\s+serve\b|webpack-dev-server\b|vue-cli-service\s+serve\b|react-router\s+dev\b)",
+        )
+        .unwrap()
+    })
+}
+
+/// Vite and friends ignore the PORT variable, so a port override also has to be
+/// passed as a flag. Returns `None` when `command` takes no such flag.
+fn port_args(command: &str, package_manager: &str, port: u16) -> Option<Vec<String>> {
+    // Appended arguments land on the last command of a chain.
+    let last = command.rsplit(['&', ';', '|']).next().unwrap_or(command).trim();
+    let already_set = last
+        .split_whitespace()
+        .any(|a| a == "-p" || a.starts_with("--port"));
+    if already_set || !port_flag_regex().is_match(last) {
+        return None;
+    }
+    let mut args = vec!["--port".to_string(), port.to_string()];
+    // npm needs `--` to forward flags; the others pass them through as they are.
+    if package_manager == "npm" {
+        args.insert(0, "--".to_string());
+    }
+    Some(args)
 }
 
 fn do_start(
@@ -699,15 +787,11 @@ fn do_start(
     package_manager: String,
     port: Option<u16>,
 ) -> Result<StartResult, String> {
-    let state: State<'_, ProcessMap> = app.state();
-    {
-        let map = state.lock().unwrap();
-        if map.contains_key(&path) {
-            return Err("Project is already running".into());
-        }
+    if !PACKAGE_MANAGERS.contains(&package_manager.as_str()) {
+        return Err(format!("Unknown package manager: {package_manager}"));
     }
 
-    let mut cmd = Command::new("cmd");
+    let mut cmd = hidden_command("cmd");
     cmd.args(["/C", &package_manager, "run", &script])
         .current_dir(&path)
         .env("NO_COLOR", "1")
@@ -716,33 +800,29 @@ fn do_start(
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
 
-    // Respected by Vite, CRA, Express, and most Node servers that read
-    // `process.env.PORT`. A plain `next dev` doesn't honor it (it only
-    // listens to the `-p` flag), so this is a best-effort override rather
-    // than a guarantee — still the right lever for the common case where
-    // the project's default port is already taken by something else.
     if let Some(p) = port {
         cmd.env("PORT", p.to_string());
+        let command = read_package_json(Path::new(&path))
+            .and_then(|pkg| pkg["scripts"][&script].as_str().map(str::to_string));
+        if let Some(args) = command.and_then(|c| port_args(&c, &package_manager, p)) {
+            cmd.args(args);
+        }
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    // Held across the spawn so two quick clicks can't start the project twice,
+    // and so the entry exists before any output arrives.
+    let state: State<'_, ProcessMap> = app.state();
+    let mut map = state.lock().unwrap();
+    if map.contains_key(&path) {
+        return Err("Project is already running".into());
     }
-
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start: {}", e))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to start: {e}"))?;
     let pid = child.id();
     let started_at = now_ms();
-
-    spawn_reader_threads(app, &mut child, &path);
-
-    let mut map = state.lock().unwrap();
     map.insert(
-        path,
+        path.clone(),
         RunningProcess {
-            child,
+            pid,
             port: None,
             script,
             started_at,
@@ -750,7 +830,18 @@ fn do_start(
             port_conflict: false,
         },
     );
-    Ok(StartResult { pid, started_at })
+    drop(map);
+
+    let (done, drained) = mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        spawn_reader(app.clone(), path.clone(), out, done.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_reader(app.clone(), path.clone(), err, done);
+    }
+    spawn_waiter(app.clone(), path, child, drained);
+
+    Ok(StartResult { pid: Some(pid), started_at })
 }
 
 #[tauri::command]
@@ -801,7 +892,8 @@ fn url_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(byte);
                 i += 3;
                 continue;
@@ -813,18 +905,18 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// Resolves a URL path against `root`, rejecting any `..` segment so a
-/// request can never escape the project folder. Directory-like requests
-/// (empty path, or a path pointing at a real directory) fall back to
-/// index.html.
+/// Resolves a URL path against `root`, rejecting anything that could escape the
+/// project folder. Directory-like requests (empty path, or a path pointing at a
+/// real directory) fall back to index.html.
 fn resolve_static_path(root: &Path, url_path: &str) -> Option<PathBuf> {
     let decoded = url_decode(url_path.split('?').next().unwrap_or("/"));
     let mut file_path = root.to_path_buf();
-    for seg in decoded.trim_start_matches('/').split('/') {
+    for seg in decoded.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
+        // On Windows a backslash or drive letter would also leave `root`.
+        if seg == ".." || seg.contains(['\\', ':']) {
             return None;
         }
         file_path.push(seg);
@@ -889,6 +981,11 @@ fn serve_static(app: AppHandle, path: String, listener: TcpListener, stop_flag: 
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                // Windows sockets inherit non-blocking mode from the listener,
+                // which would truncate large responses.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 let root = root.clone();
                 let app2 = app.clone();
                 let path2 = path.clone();
@@ -946,7 +1043,7 @@ fn do_start_static(app: &AppHandle, path: String, port: Option<u16>) -> Result<S
 
     let _ = app.emit("project-port", PortPayload { path: path.clone(), port: bound_port });
 
-    Ok(StartResult { pid: 0, started_at })
+    Ok(StartResult { pid: None, started_at })
 }
 
 #[tauri::command]
@@ -968,15 +1065,9 @@ fn stop_static_project(app: AppHandle, path: String) -> Result<(), String> {
 }
 
 fn kill_tree(pid: u32) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let _ = cmd.output();
+    let _ = hidden_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output();
 }
 
 fn do_stop(app: &AppHandle, path: &str) -> Result<(), String> {
@@ -985,10 +1076,10 @@ fn do_stop(app: &AppHandle, path: &str) -> Result<(), String> {
         let mut map = state.lock().unwrap();
         let proc = map.get_mut(path).ok_or("Project is not running")?;
         proc.stopping = true;
-        proc.child.id()
+        proc.pid
     };
-    // taskkill /T kills the whole npm -> node tree; the reader thread
-    // notices the closed pipe and removes the entry + emits the event.
+    // taskkill /T kills the whole npm -> node tree; the waiter thread then
+    // removes the entry and emits the exit event.
     kill_tree(pid);
     Ok(())
 }
@@ -1006,7 +1097,7 @@ fn get_running(state: State<'_, ProcessMap>, static_state: State<'_, StaticServe
         .iter()
         .map(|(path, proc)| RunningInfo {
             path: path.clone(),
-            pid: proc.child.id(),
+            pid: Some(proc.pid),
             port: proc.port,
             script: proc.script.clone(),
             started_at: proc.started_at,
@@ -1014,7 +1105,7 @@ fn get_running(state: State<'_, ProcessMap>, static_state: State<'_, StaticServe
         .collect();
     result.extend(static_state.lock().unwrap().iter().map(|(path, s)| RunningInfo {
         path: path.clone(),
-        pid: 0,
+        pid: None,
         port: Some(s.port),
         script: "static".to_string(),
         started_at: s.started_at,
@@ -1022,72 +1113,91 @@ fn get_running(state: State<'_, ProcessMap>, static_state: State<'_, StaticServe
     result
 }
 
+/// `root` followed by all of its descendants.
+fn process_tree(root: Pid, children: &HashMap<Pid, Vec<Pid>>) -> Vec<Pid> {
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        for &child in children.get(&tree[i]).into_iter().flatten() {
+            // A reused parent PID can form a loop.
+            if !tree.contains(&child) {
+                tree.push(child);
+            }
+        }
+        i += 1;
+    }
+    tree
+}
+
+/// CPU and memory per project, summed over its process tree: the process we
+/// spawn is only `cmd.exe`, and the real server is a node process below it.
 #[tauri::command]
-fn get_process_stats(state: State<'_, ProcessMap>, sys: State<'_, SysState>) -> Vec<ProcStat> {
-    let map = state.lock().unwrap();
-    if map.is_empty() {
+async fn get_process_stats(app: AppHandle) -> Vec<ProcStat> {
+    let roots: Vec<(String, Pid)> = app
+        .state::<ProcessMap>()
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, proc)| (path.clone(), Pid::from_u32(proc.pid)))
+        .collect();
+    if roots.is_empty() {
         return Vec::new();
     }
-    let pids: Vec<Pid> = map
-        .values()
-        .map(|proc| Pid::from_u32(proc.child.id()))
-        .collect();
+
+    let sys: State<'_, SysState> = app.state();
     let mut system = sys.lock().unwrap();
-    system.refresh_processes(ProcessesToUpdate::Some(&pids), true);
-    map.iter()
-        .filter_map(|(path, proc)| {
-            let pid = Pid::from_u32(proc.child.id());
-            system.process(pid).map(|p| ProcStat {
-                path: path.clone(),
-                cpu: p.cpu_usage(),
-                mem_mb: p.memory() as f64 / 1024.0 / 1024.0,
-            })
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
+    );
+    let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
+    for (pid, process) in system.processes() {
+        if let Some(parent) = process.parent() {
+            children.entry(parent).or_default().push(*pid);
+        }
+    }
+    // sysinfo counts 100% per core; Task Manager counts 100% for the machine.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+
+    roots
+        .into_iter()
+        .map(|(path, root)| {
+            let (cpu, memory) = process_tree(root, &children)
+                .iter()
+                .filter_map(|pid| system.process(*pid))
+                .fold((0.0, 0), |(cpu, memory), p| (cpu + p.cpu_usage(), memory + p.memory()));
+            ProcStat {
+                path,
+                cpu: cpu / cores,
+                mem_mb: memory as f64 / 1024.0 / 1024.0,
+            }
         })
         .collect()
 }
 
-/// Open the project folder in VS Code (`code .`). No-op error if `code` is not on PATH.
+/// Open the project folder in VS Code (`code .`).
 #[tauri::command]
-fn open_in_editor(path: String) -> Result<(), String> {
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/C", "code", "."]).current_dir(&path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+async fn open_in_editor(path: String) -> Result<(), String> {
+    // `cmd /C code` spawns fine even when `code` is missing, so check first.
+    let installed = hidden_command("where")
+        .arg("code")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !installed {
+        return Err("VS Code's `code` command was not found on your PATH.".into());
     }
-    cmd.spawn()
+    hidden_command("cmd")
+        .args(["/C", "code", "."])
+        .current_dir(&path)
+        .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Could not open VS Code: {}", e))
+        .map_err(|e| format!("Could not open VS Code: {e}"))
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
-}
-
-fn tray_start_all(app: &AppHandle) {
-    let (already_running, candidates): (std::collections::HashSet<String>, Vec<ProjectInfo>) = {
-        let state: State<'_, ProcessMap> = app.state();
-        let sstate: State<'_, StaticServerMap> = app.state();
-        let mut running: std::collections::HashSet<String> =
-            state.lock().unwrap().keys().cloned().collect();
-        running.extend(sstate.lock().unwrap().keys().cloned());
-        let last_scan: State<'_, LastScan> = app.state();
-        let all = last_scan.lock().unwrap().values().cloned().collect();
-        (running, all)
-    };
-    for info in candidates {
-        if info.name == SELF_NAME || already_running.contains(&info.path) {
-            continue;
-        }
-        if info.kind == "static" {
-            let _ = do_start_static(app, info.path, None);
-        } else if let Some(script) = info.dev_script.clone() {
-            let _ = do_start(app, info.path, script, info.package_manager.clone(), None);
-        }
-    }
 }
 
 fn tray_stop_all(app: &AppHandle) {
@@ -1109,7 +1219,7 @@ pub fn run() {
         // Must be the first plugin registered. If Beacon is launched again
         // while an instance is already running (e.g. hidden in the tray),
         // this fires in the *original* instance instead of starting a
-        // second one — so relaunching from the Start Menu / desktop icon
+        // second one, so relaunching from the Start Menu / desktop icon
         // is always a reliable way to bring the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -1124,7 +1234,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(ProcessMap::default())
         .manage(StaticServerMap::default())
-        .manage(LastScan::default())
         .manage(SysState::new(System::new_all()))
         .invoke_handler(tauri::generate_handler![
             scan_projects,
@@ -1140,7 +1249,7 @@ pub fn run() {
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show Beacon", true, None::<&str>)?;
             let start_all_item =
-                MenuItem::with_id(app, "start_all", "Start All Servers", true, None::<&str>)?;
+                MenuItem::with_id(app, "start_all", "Start Servers", true, None::<&str>)?;
             let stop_all_item =
                 MenuItem::with_id(app, "stop_all", "Stop All Servers", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Beacon", true, None::<&str>)?;
@@ -1170,14 +1279,17 @@ pub fn run() {
                             let _ = w.set_focus();
                         }
                     }
-                    "start_all" => tray_start_all(app),
+                    // The window knows the pins, scripts and port overrides.
+                    "start_all" => {
+                        let _ = app.emit("tray-start", ());
+                    }
                     "stop_all" => tray_stop_all(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     // A tray click fires this event on both button-down and
-                    // button-up — matching unconditionally toggled the
+                    // button-up, matching unconditionally toggled the
                     // window twice per click (show then immediately hide
                     // again), which looked like nothing happened. Only act
                     // on the left-button release.
@@ -1226,7 +1338,7 @@ pub fn run() {
                     .lock()
                     .unwrap()
                     .values()
-                    .map(|p| p.child.id())
+                    .map(|p| p.pid)
                     .collect();
                 for pid in pids {
                     kill_tree(pid);
@@ -1275,7 +1387,7 @@ mod tests {
         write_package_json(&wrapper.join("frontend"), "frontend");
         write_package_json(&wrapper.join("backend"), "backend");
 
-        let excluded = std::collections::HashSet::new();
+        let excluded = HashSet::new();
         let found = scan_dir(&root, 5, &excluded);
 
         let mut names: Vec<String> = found.iter().map(|p| p.name.clone()).collect();
@@ -1294,7 +1406,7 @@ mod tests {
         write_package_json(&wrapper.join("shop-storefront"), "shop-storefront");
         write_package_json(&wrapper.join("shop-admin"), "shop-admin");
 
-        let excluded = std::collections::HashSet::new();
+        let excluded = HashSet::new();
         let found = scan_dir(&root, 5, &excluded);
 
         let mut names: Vec<String> = found.iter().map(|p| p.name.clone()).collect();
@@ -1311,13 +1423,68 @@ mod tests {
         fs::create_dir_all(wrapper.join("app")).unwrap();
         write_package_json(&wrapper.join("app"), "app");
 
-        let excluded = std::collections::HashSet::new();
+        let excluded = HashSet::new();
         let found = scan_dir(&root, 5, &excluded);
 
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "Veloci");
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ports_are_read_from_urls_and_phrases() {
+        assert_eq!(detect_port("Local:   http://localhost:5173/"), Some(5173));
+        assert_eq!(detect_port("Server listening on port 5000"), Some(5000));
+        assert_eq!(detect_port("API running at port: 8080"), Some(8080));
+        assert_eq!(detect_port("listening on :4000"), Some(4000));
+        assert_eq!(detect_port("Port 3000 is in use, trying another one..."), None);
+        assert_eq!(detect_port("ready in 1200 ms"), None);
+    }
+
+    #[test]
+    fn port_flag_is_added_only_to_commands_that_take_it() {
+        assert_eq!(port_args("vite", "npm", 4000).unwrap(), ["--", "--port", "4000"]);
+        assert_eq!(port_args("tsc && vite --host", "pnpm", 4000).unwrap(), ["--port", "4000"]);
+        assert!(port_args("next dev", "yarn", 4000).is_some());
+        assert!(port_args("node server.js", "npm", 4000).is_none());
+        assert!(port_args("vite build", "npm", 4000).is_none());
+        assert!(port_args("vite --port 3000", "npm", 4000).is_none());
+    }
+
+    #[test]
+    fn static_paths_cannot_leave_the_root() {
+        let root = Path::new("C:\\site");
+        assert!(resolve_static_path(root, "/css/app.css").is_some());
+        assert!(resolve_static_path(root, "/../secret").is_none());
+        assert!(resolve_static_path(root, "/..%5C..%5Csecret").is_none());
+        assert!(resolve_static_path(root, "/C:/Windows/win.ini").is_none());
+        assert!(resolve_static_path(root, "/%\u{e9}").is_some());
+    }
+
+    #[test]
+    fn workspace_packages_are_listed_with_the_root_package_manager() {
+        let root = temp_test_dir("workspace");
+        let repo = root.join("shop");
+        fs::create_dir_all(repo.join("packages/storefront")).unwrap();
+        fs::write(repo.join("package.json"), r#"{"workspaces":["packages/*"]}"#).unwrap();
+        fs::write(repo.join("pnpm-lock.yaml"), "").unwrap();
+        write_package_json(&repo.join("packages/storefront"), "storefront");
+
+        let found = scan_dir(&root, 5, &HashSet::new());
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "shop");
+        assert_eq!(found[0].package_manager, "pnpm");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn process_tree_includes_grandchildren_once() {
+        let pid = Pid::from_u32;
+        let children = HashMap::from([(pid(1), vec![pid(2)]), (pid(2), vec![pid(3), pid(1)])]);
+        assert_eq!(process_tree(pid(1), &children), [pid(1), pid(2), pid(3)]);
     }
 
     #[test]

@@ -2,6 +2,29 @@
 
 All notable changes to Beacon are documented here.
 
+## [Unreleased]
+
+### Added
+- New interface with light and dark themes, a details pane, live previews of running projects, a Ports view and a `Ctrl+K` command palette
+- Choose which `package.json` script a project runs
+- Packages inside monorepos are listed individually
+- Search, copy and clear in project output
+- New app icon and website
+
+### Changed
+- "Start all" asks first; with pinned projects the main button starts only those, as does the tray menu
+- Port override also passes `--port` to Vite, Next.js, Astro and similar tools that ignore `PORT`
+- Ports are also detected from messages such as "listening on port 5000"
+
+### Fixed
+- Beacon could start its own source folder
+- CPU and memory measured only the shell wrapper, not the dev server
+- The app could freeze while a project exited, and output stopped at the first line that wasn't UTF-8
+- The static file server could serve files outside the project folder, and could cut off large files
+- Removing a folder hid servers that were still running from it
+- Updating could leave project servers running with no window to stop them
+- "Open in VS Code" failed silently when VS Code wasn't on the PATH
+
 ## [1.3.0] - 2026-09-14
 
 ### Added

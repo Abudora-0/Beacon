@@ -4,53 +4,64 @@
 
 # Beacon
 
-**A local dev-server control center for Windows.**
-Scan a folder, and Beacon finds every project inside it, launches the right dev server with the right package manager, and keeps a live dashboard of logs, ports, and resource usage — all without touching a terminal.
+**Run all your local projects from one Windows app.**
+Beacon finds your dev servers, starts them with the right package manager, and shows their ports and output.
 
-[![Latest release](https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=3ff08a)](https://github.com/Abudora-0/beacon/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3ff08a.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows-3ff08a.svg)](#)
-[![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-3ff08a.svg)](https://tauri.app)
-[![Rust](https://img.shields.io/badge/Rust-1.85%2B-3ff08a.svg)](https://www.rust-lang.org)
-[![React](https://img.shields.io/badge/React-19-3ff08a.svg)](https://react.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-3ff08a.svg)](https://www.typescriptlang.org)
+[![Latest release](https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=005fb8)](https://github.com/Abudora-0/beacon/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-005fb8.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows-005fb8.svg)](#)
+[![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-005fb8.svg)](https://tauri.app)
 
-<img src=".github/screenshot.png" width="900" alt="Beacon dashboard screenshot" />
+<img src=".github/screenshot.png" width="900" alt="Beacon showing three running projects and the output of one of them" />
 
 </div>
 
 ## What it does
 
-Point Beacon at a folder full of side projects, and it takes care of the rest:
+**Finds your projects**
 
-- 🔍 **Auto-discovery** — recursively scans for Node/npm projects and plain static HTML/CSS/JS sites, skipping `node_modules`, `dist`, `build`, `target`, and dotfolders along the way.
-- 🧭 **Framework detection** — recognizes Next.js, Vite/React, Express, and more, and labels each project accordingly.
-- 📦 **Package-manager aware** — reads `packageManager` (or falls back to the lockfile) and starts each project with the correct binary — npm, pnpm, yarn, or bun — instead of guessing.
-- ▶️ **One-click start/stop/restart** — spawns the dev script, auto-detects the port it lands on, and streams stdout/stderr live.
-- 🖼️ **Favicon everywhere** — pulls each project's real favicon, including inline `data:` URIs and Vite/CRA assets served from `public/`.
-- 🌐 **Zero-config static server** — plain HTML/CSS/JS projects with no build step get served instantly by a built-in local file server.
-- 📊 **Live stats** — per-project CPU and memory usage, sampled efficiently (no full-system scans).
-- 🔔 **Background & tray** — closing the window keeps servers running in the tray; get a native notification if something crashes or a port collides.
-- 📌 **Pin, search, filter** — pin favorites, search by name, filter by framework or running state.
-- ⌨️ **Keyboard accessible** — every interactive element is reachable and operable without a mouse.
-- 🔄 **In-app updates** — checks for and installs new releases from Settings, no manual reinstall needed.
+- Scans the folders you choose for Node projects and plain HTML/CSS/JS sites, skipping `node_modules`, `dist`, `build`, `target` and dotfolders
+- Lists the packages inside a monorepo individually
+- Picks npm, pnpm, yarn or bun from `packageManager` or the lockfile
+- Shows each project's own favicon when it has one
+
+**Runs them**
+
+- Start, stop and restart with one click, or start your pinned projects together (also from the tray)
+- Choose which `package.json` script to run
+- Set the port a project should use, passed as `PORT` and as `--port` for tools that need the flag
+- Serves static sites with a built-in local server
+
+**Shows what is happening**
+
+- Live output with search and copy, kept after a crash
+- Port, uptime, CPU and memory per project, measured over its whole process tree
+- Live previews of running sites
+- Notifications when a project crashes or its port is taken
+
+**Stays out of the way**
+
+- Closing the window keeps servers running in the tray
+- `Ctrl+K` jumps to any project or command
+- Light and dark themes that follow Windows
+- Checks for and installs updates from Settings
 
 ## Tech stack
 
 | Layer | Stack |
 |---|---|
 | Shell | [Tauri 2](https://tauri.app) (Rust) |
-| UI | React 19 + TypeScript + Vite |
-| Process management | Native Rust process spawning, no shell dependencies beyond your package manager |
-| Styling | Hand-rolled CSS design system (spacing/radius/type scale, no framework) |
+| UI | React 19, TypeScript, Vite |
+| Process management | Native Rust process spawning |
+| Styling | Plain CSS with light and dark tokens |
 
 ## Getting started
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org) 18+
+- [Node.js](https://nodejs.org) 20.19+ or 22.12+
 - [Rust](https://www.rust-lang.org/tools/install) (stable toolchain)
-- Windows (the current target platform)
+- Windows
 
 ### Run in development
 
@@ -65,21 +76,30 @@ npm run tauri dev
 npm run tauri build
 ```
 
-The signed NSIS installer will be at `src-tauri/target/release/bundle/nsis/`.
+The NSIS installer will be at `src-tauri/target/release/bundle/nsis/`.
+
+### Change the icon
+
+Edit `logo.svg` (and `logo-small.svg`, used below 48px), then run:
+
+```bash
+node scripts/make-icon.mjs
+```
 
 ## Project structure
 
 ```
 beacon/
-├── src/               React frontend (single-page dashboard)
-├── src-tauri/         Rust backend — scanning, process management, tray, static server
-└── .github/           README assets & CI release workflow
+├── src/               React frontend
+├── src-tauri/         Rust backend: scanning, processes, tray, static server
+├── landing/           Website
+└── .github/           README assets and CI release workflow
 ```
 
 ## Releases
 
-Every push of a `v*` tag builds a signed installer via GitHub Actions and publishes it as a draft release (see [`.github/workflows/release.yml`](.github/workflows/release.yml)). See [CHANGELOG.md](CHANGELOG.md) for version history.
+Every push of a `v*` tag builds a signed update package and installer via GitHub Actions and publishes it as a draft release (see [`.github/workflows/release.yml`](.github/workflows/release.yml)). See [CHANGELOG.md](CHANGELOG.md) for version history.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
