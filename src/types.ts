@@ -7,18 +7,19 @@ export interface ProjectInfo {
   favicon: string | null;
   kind: "npm" | "static";
   package_manager: string;
+  is_self: boolean;
 }
 
 export interface RunningInfo {
   path: string;
-  pid: number;
+  pid: number | null;
   port: number | null;
   script: string;
   started_at: number;
 }
 
 export interface StartResult {
-  pid: number;
+  pid: number | null;
   started_at: number;
 }
 
@@ -39,6 +40,7 @@ export type Status = "stopped" | "starting" | "running";
 
 export interface LogLine {
   id: number;
+  at: number;
   text: string;
 }
 
@@ -51,4 +53,6 @@ export interface ProjectState {
   logs: LogLine[];
   cpu: number | null;
   memMb: number | null;
+  /** Why the last run ended, when it wasn't stopped on purpose. */
+  failure: ExitInfo["reason"];
 }
