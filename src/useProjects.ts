@@ -39,6 +39,7 @@ export function useProjects() {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<boolean | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   // Event handlers outlive renders, so they read the latest values from here.
   const latest = useRef({ projects, scripts, ports });
@@ -85,7 +86,7 @@ export function useProjects() {
             info,
             ...idle,
             ...(live && {
-              status: "running",
+              status: live.installing ? "installing" : "running",
               pid: live.pid,
               port: live.port,
               started_at: live.started_at,
@@ -94,6 +95,7 @@ export function useProjects() {
             memMb: old?.memMb ?? null,
             logs: old?.logs ?? [],
             failure: old?.failure ?? null,
+            conflictPort: old?.conflictPort ?? null,
           };
         }
         return next;
@@ -103,8 +105,12 @@ export function useProjects() {
       setError(String(e));
     } finally {
       setScanning(false);
+      setLoaded(true);
     }
   }, [roots, excluded]);
+
+  const rescan = useRef(scan);
+  rescan.current = scan;
 
   useEffect(() => {
     scan();
@@ -153,6 +159,28 @@ export function useProjects() {
     [canStart, patch, scriptFor]
   );
 
+  const install = useCallback(
+    async (path: string) => {
+      const p = latest.current.projects[path];
+      if (!p || isRunning(p)) return;
+      setError(null);
+      patch(path, () => ({ ...idle, status: "installing", logs: [], failure: null }));
+      try {
+        const result = await invoke<StartResult>("install_dependencies", {
+          path,
+          packageManager: p.info.package_manager,
+        });
+        patch(path, (cur) =>
+          cur.status === "stopped" ? {} : { pid: result.pid, started_at: result.started_at }
+        );
+      } catch (e) {
+        setError(String(e));
+        patch(path, () => ({ status: "stopped" }));
+      }
+    },
+    [patch]
+  );
+
   const stop = useCallback(async (path: string): Promise<boolean> => {
     const p = latest.current.projects[path];
     try {
@@ -191,15 +219,24 @@ export function useProjects() {
         patch(payload.path, () => ({ port: payload.port, status: "running" }));
       }),
       listen<ExitInfo>("project-exited", ({ payload }) => {
-        const { path, unexpected, reason, code } = payload;
+        const { path, unexpected, reason, code, port, install } = payload;
+        const exit = code != null ? ` (code ${code})` : "";
         const message =
           reason === "port_conflict"
             ? "Port already in use by another process."
-            : `Exited unexpectedly${code != null ? ` (code ${code})` : ""}.`;
-        const entry = unexpected ? logLine(`⚠ ${message}`) : null;
+            : reason === "install_failed"
+              ? `Installing dependencies failed${exit}.`
+              : `Exited unexpectedly${exit}.`;
+        const entry = unexpected
+          ? logLine(`⚠ ${message}`)
+          : install && code === 0
+            ? logLine("Dependencies installed.")
+            : null;
         patch(path, (p) => ({
           ...idle,
           failure: unexpected ? reason : null,
+          conflictPort:
+            reason === "port_conflict" ? (port ?? latest.current.ports[path] ?? null) : null,
           logs: entry ? [...p.logs, entry].slice(-MAX_LOG_LINES) : p.logs,
         }));
         if (unexpected) {
@@ -212,6 +249,8 @@ export function useProjects() {
             // Notifications are best effort.
           }
         }
+        // Workspace members share what was just installed.
+        if (install && !unexpected) rescan.current();
         if (restartPending.current.delete(path)) {
           setTimeout(() => start(path), 450);
         }
@@ -284,8 +323,10 @@ export function useProjects() {
         return next;
       }),
     clearLogs: (path: string) => patch(path, () => ({ logs: [] })),
+    loaded,
     canStart,
     start,
+    install,
     stop,
     restart,
     stopAll,

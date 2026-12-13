@@ -17,6 +17,7 @@
     "dialog:default",
     "notification:default",
     "updater:default",
-    "process:default"
+    "process:default",
+    "autostart:default"
   ]
 }

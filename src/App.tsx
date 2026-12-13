@@ -27,6 +27,7 @@ function App() {
   const updater = useUpdater(projects.stopAll);
   const { preference, setPreference, theme } = useTheme();
   const [showPreviews, setShowPreviews] = useStored("beacon-previews", true);
+  const [startPinned, setStartPinned] = useStored("beacon-start-pinned", false);
   const [view, setView] = useState<View>("projects");
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -50,6 +51,13 @@ function App() {
     if (pinned.length > 0) startMany(startablePinned);
     else if (startable.length > 0) setConfirmStart(startable);
   }
+
+  const launched = useRef(false);
+  useEffect(() => {
+    if (!projects.loaded || launched.current) return;
+    launched.current = true;
+    if (startPinned) startMany(startablePinned);
+  });
 
   const trayStart = useRef(startPreferred);
   trayStart.current = startPreferred;
@@ -187,6 +195,8 @@ function App() {
             onShowPreviews={setShowPreviews}
             onAddFolder={addFolder}
             onExcludeFolder={excludeFolder}
+            startPinned={startPinned}
+            onStartPinned={setStartPinned}
           />
         ) : empty ? (
           <div className="welcome">

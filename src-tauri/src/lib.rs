@@ -15,6 +15,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 const IDENTIFIER: &str = "com.beacon.desktop";
+const HIDDEN_FLAG: &str = "--hidden";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -57,6 +58,8 @@ struct ProjectInfo {
     package_manager: String,
     /// Beacon's own source folder, which it must not launch.
     is_self: bool,
+    /// Declares dependencies but has none installed.
+    needs_install: bool,
 }
 
 /// A running static-file-server project. Parallels `RunningProcess` but
@@ -78,6 +81,7 @@ struct RunningInfo {
     port: Option<u16>,
     script: String,
     started_at: u64,
+    installing: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -104,6 +108,9 @@ struct RunningProcess {
     /// Set when the process's own output mentions its port is already
     /// taken, so we can surface a clearer reason than "crashed".
     port_conflict: bool,
+    conflict_port: Option<u16>,
+    /// A dependency install rather than a server: exiting cleanly is success.
+    install: bool,
 }
 
 type ProcessMap = Mutex<HashMap<String, RunningProcess>>;
@@ -127,6 +134,9 @@ struct ExitPayload {
     unexpected: bool,
     reason: Option<String>,
     code: Option<i32>,
+    /// The port that was taken, when the output named it.
+    port: Option<u16>,
+    install: bool,
 }
 
 /// Finds the port in a server's startup output: a local URL, or a phrase such
@@ -150,7 +160,25 @@ fn detect_port(line: &str) -> Option<u16> {
 
 fn port_conflict_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)EADDRINUSE|address already in use|port .* is already in use").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)EADDRINUSE|address already in use|port .* is already in use|already running on port")
+            .unwrap()
+    })
+}
+
+/// The port named in an "already in use" message.
+fn taken_port(line: &str) -> Option<u16> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:(?:EADDRINUSE|address already in use).*:|port\s+|on port\s+)(\d{2,5})\b",
+        )
+        .unwrap()
+    });
+    if !port_conflict_regex().is_match(line) {
+        return None;
+    }
+    re.captures(line).and_then(|c| c[1].parse().ok())
 }
 
 fn strip_ansi(line: &str) -> String {
@@ -413,6 +441,13 @@ fn is_beacon_source(dir: &Path) -> bool {
         .is_ok_and(|conf| conf.contains(IDENTIFIER))
 }
 
+/// Workspace members use the `node_modules` hoisted to a folder above them.
+fn has_installed_dependencies(dir: &Path) -> bool {
+    dir.ancestors()
+        .take(3)
+        .any(|d| d.join("node_modules").is_dir() || d.join(".pnp.cjs").is_file())
+}
+
 fn read_project(dir: &Path) -> Option<ProjectInfo> {
     let pkg = read_package_json(dir)?;
 
@@ -451,6 +486,7 @@ fn read_project(dir: &Path) -> Option<ProjectInfo> {
     Some(ProjectInfo {
         name,
         path: dir.to_string_lossy().to_string(),
+        needs_install: !deps.is_empty() && !has_installed_dependencies(dir),
         framework: detect_framework(&deps),
         dev_script,
         scripts,
@@ -517,6 +553,7 @@ fn read_static_project(dir: &Path) -> Option<ProjectInfo> {
         kind: "static".to_string(),
         package_manager: "npm".to_string(),
         is_self: false,
+        needs_install: false,
     })
 }
 
@@ -698,12 +735,13 @@ fn spawn_port_verifier(app: AppHandle, path: String, port: u16) {
 fn handle_output_line(app: &AppHandle, path: &str, line: String) {
     let mut found_port = None;
     if let Some(proc) = app.state::<ProcessMap>().lock().unwrap().get_mut(path) {
-        if proc.port.is_none() {
+        if proc.port.is_none() && !proc.install {
             proc.port = detect_port(&line);
             found_port = proc.port;
         }
         if port_conflict_regex().is_match(&line) {
             proc.port_conflict = true;
+            proc.conflict_port = proc.conflict_port.or_else(|| taken_port(&line));
         }
     }
     if let Some(port) = found_port {
@@ -739,15 +777,25 @@ fn spawn_waiter(app: AppHandle, path: String, mut child: Child, drained: mpsc::R
         }
         let removed = app.state::<ProcessMap>().lock().unwrap().remove(&path);
         let Some(proc) = removed else { return };
-        let unexpected = !proc.stopping;
-        let reason = if proc.port_conflict {
-            Some("port_conflict".to_string())
-        } else if unexpected {
-            Some("crashed".to_string())
-        } else {
-            None
+        let installed = proc.install && code == Some(0);
+        let unexpected = !proc.stopping && !installed;
+        let reason = match () {
+            _ if !unexpected => None,
+            _ if proc.install => Some("install_failed"),
+            _ if proc.port_conflict => Some("port_conflict"),
+            _ => Some("crashed"),
         };
-        let _ = app.emit("project-exited", ExitPayload { path, unexpected, reason, code });
+        let _ = app.emit(
+            "project-exited",
+            ExitPayload {
+                path,
+                unexpected,
+                reason: reason.map(str::to_string),
+                code,
+                port: proc.conflict_port,
+                install: proc.install,
+            },
+        );
     });
 }
 
@@ -780,35 +828,30 @@ fn port_args(command: &str, package_manager: &str, port: u16) -> Option<Vec<Stri
     Some(args)
 }
 
-fn do_start(
-    app: &AppHandle,
-    path: String,
-    script: String,
-    package_manager: String,
-    port: Option<u16>,
-) -> Result<StartResult, String> {
-    if !PACKAGE_MANAGERS.contains(&package_manager.as_str()) {
+fn package_command(path: &str, package_manager: &str, args: &[&str]) -> Result<Command, String> {
+    if !PACKAGE_MANAGERS.contains(&package_manager) {
         return Err(format!("Unknown package manager: {package_manager}"));
     }
-
     let mut cmd = hidden_command("cmd");
-    cmd.args(["/C", &package_manager, "run", &script])
-        .current_dir(&path)
+    cmd.args(["/C", package_manager])
+        .args(args)
+        .current_dir(path)
         .env("NO_COLOR", "1")
         .env_remove("FORCE_COLOR")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
+    Ok(cmd)
+}
 
-    if let Some(p) = port {
-        cmd.env("PORT", p.to_string());
-        let command = read_package_json(Path::new(&path))
-            .and_then(|pkg| pkg["scripts"][&script].as_str().map(str::to_string));
-        if let Some(args) = command.and_then(|c| port_args(&c, &package_manager, p)) {
-            cmd.args(args);
-        }
-    }
-
+/// Spawns `cmd` for the project at `path` and streams its output and exit.
+fn spawn_tracked(
+    app: &AppHandle,
+    path: String,
+    mut cmd: Command,
+    script: String,
+    install: bool,
+) -> Result<StartResult, String> {
     // Held across the spawn so two quick clicks can't start the project twice,
     // and so the entry exists before any output arrives.
     let state: State<'_, ProcessMap> = app.state();
@@ -828,6 +871,8 @@ fn do_start(
             started_at,
             stopping: false,
             port_conflict: false,
+            conflict_port: None,
+            install,
         },
     );
     drop(map);
@@ -842,6 +887,35 @@ fn do_start(
     spawn_waiter(app.clone(), path, child, drained);
 
     Ok(StartResult { pid: Some(pid), started_at })
+}
+
+fn do_start(
+    app: &AppHandle,
+    path: String,
+    script: String,
+    package_manager: String,
+    port: Option<u16>,
+) -> Result<StartResult, String> {
+    let mut cmd = package_command(&path, &package_manager, &["run", &script])?;
+    if let Some(p) = port {
+        cmd.env("PORT", p.to_string());
+        let command = read_package_json(Path::new(&path))
+            .and_then(|pkg| pkg["scripts"][&script].as_str().map(str::to_string));
+        if let Some(args) = command.and_then(|c| port_args(&c, &package_manager, p)) {
+            cmd.args(args);
+        }
+    }
+    spawn_tracked(app, path, cmd, script, false)
+}
+
+#[tauri::command]
+fn install_dependencies(
+    app: AppHandle,
+    path: String,
+    package_manager: String,
+) -> Result<StartResult, String> {
+    let cmd = package_command(&path, &package_manager, &["install"])?;
+    spawn_tracked(&app, path, cmd, "install".to_string(), true)
 }
 
 #[tauri::command]
@@ -1003,7 +1077,7 @@ fn serve_static(app: AppHandle, path: String, listener: TcpListener, stop_flag: 
     state.lock().unwrap().remove(&path);
     let _ = app.emit(
         "project-exited",
-        ExitPayload { path, unexpected: false, reason: None, code: None },
+        ExitPayload { path, unexpected: false, reason: None, code: None, port: None, install: false },
     );
 }
 
@@ -1101,6 +1175,7 @@ fn get_running(state: State<'_, ProcessMap>, static_state: State<'_, StaticServe
             port: proc.port,
             script: proc.script.clone(),
             started_at: proc.started_at,
+            installing: proc.install,
         })
         .collect();
     result.extend(static_state.lock().unwrap().iter().map(|(path, s)| RunningInfo {
@@ -1109,6 +1184,7 @@ fn get_running(state: State<'_, ProcessMap>, static_state: State<'_, StaticServe
         port: Some(s.port),
         script: "static".to_string(),
         started_at: s.started_at,
+        installing: false,
     }));
     result
 }
@@ -1176,6 +1252,84 @@ async fn get_process_stats(app: AppHandle) -> Vec<ProcStat> {
         .collect()
 }
 
+/// The process listening on `port`, read from `netstat -ano` output.
+fn listening_pid(netstat: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    netstat.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [proto, local, foreign, .., pid] = fields.as_slice() else {
+            return None;
+        };
+        // Listeners have no peer. The state column is translated on some
+        // versions of Windows, so it isn't checked.
+        let listening = *proto == "TCP" && foreign.ends_with(":0");
+        (listening && local.ends_with(&suffix)).then(|| pid.parse().ok())?
+    })
+}
+
+fn port_pid(port: u16) -> Option<u32> {
+    let out = hidden_command("netstat").arg("-ano").output().ok()?;
+    listening_pid(&String::from_utf8_lossy(&out.stdout), port)
+}
+
+#[derive(Serialize)]
+struct PortOwner {
+    pid: u32,
+    name: String,
+}
+
+#[tauri::command]
+async fn port_owner(app: AppHandle, port: u16) -> Option<PortOwner> {
+    let pid = port_pid(port)?;
+    let sys: State<'_, SysState> = app.state();
+    let mut system = sys.lock().unwrap();
+    let id = Pid::from_u32(pid);
+    system.refresh_processes(ProcessesToUpdate::Some(&[id]), true);
+    let name = system
+        .process(id)
+        .map_or_else(|| "another program".to_string(), |p| p.name().to_string_lossy().to_string());
+    Some(PortOwner { pid, name })
+}
+
+/// Ends the process holding `port`, after the user has confirmed which one.
+#[tauri::command]
+async fn free_port(port: u16, pid: u32) -> Result<(), String> {
+    if port_pid(port) != Some(pid) {
+        return Err(format!("Port {port} is no longer held by that process."));
+    }
+    // 0 and 4 belong to Windows, and our own PID means a static server here.
+    if pid <= 4 || pid == std::process::id() {
+        return Err("Beacon won't end that process.".into());
+    }
+    kill_tree(pid);
+    for _ in 0..20 {
+        if port_pid(port).is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("Port {port} is still in use. Ending it may need administrator rights."))
+}
+
+/// Open Windows Terminal in the project folder, or a command prompt without it.
+#[tauri::command]
+fn open_terminal(path: String) -> Result<(), String> {
+    if Command::new("wt").arg("-d").arg(&path).spawn().is_ok() {
+        return Ok(());
+    }
+    let mut cmd = Command::new("cmd");
+    cmd.current_dir(&path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open a terminal: {e}"))
+}
+
 /// Open the project folder in VS Code (`code .`).
 #[tauri::command]
 async fn open_in_editor(path: String) -> Result<(), String> {
@@ -1232,6 +1386,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN_FLAG]),
+        ))
         .manage(ProcessMap::default())
         .manage(StaticServerMap::default())
         .manage(SysState::new(System::new_all()))
@@ -1244,9 +1402,20 @@ pub fn run() {
             get_running,
             get_process_stats,
             open_in_editor,
+            open_terminal,
+            install_dependencies,
+            port_owner,
+            free_port,
             quit_app
         ])
         .setup(|app| {
+            // Started with Windows: stay in the tray until asked for.
+            if std::env::args().any(|a| a == HIDDEN_FLAG) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+
             let show_item = MenuItem::with_id(app, "show", "Show Beacon", true, None::<&str>)?;
             let start_all_item =
                 MenuItem::with_id(app, "start_all", "Start Servers", true, None::<&str>)?;
@@ -1485,6 +1654,42 @@ mod tests {
         let pid = Pid::from_u32;
         let children = HashMap::from([(pid(1), vec![pid(2)]), (pid(2), vec![pid(3), pid(1)])]);
         assert_eq!(process_tree(pid(1), &children), [pid(1), pid(2), pid(3)]);
+    }
+
+    #[test]
+    fn taken_ports_are_read_from_error_messages() {
+        let node = "Error: listen EADDRINUSE: address already in use :::3000";
+        assert_eq!(taken_port(node), Some(3000));
+        assert_eq!(taken_port("listen EADDRINUSE 127.0.0.1:8080"), Some(8080));
+        assert_eq!(taken_port("Port 5173 is already in use"), Some(5173));
+        assert_eq!(taken_port("Something is already running on port 4000."), Some(4000));
+        assert_eq!(taken_port("Server listening on port 5000"), None);
+    }
+
+    #[test]
+    fn only_the_listening_socket_owns_a_port() {
+        let netstat = "
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    127.0.0.1:51000        127.0.0.1:3000         ESTABLISHED     111
+  TCP    0.0.0.0:30000          0.0.0.0:0              LISTENING       222
+  TCP    [::]:3000              [::]:0                 LISTENING       333
+  UDP    0.0.0.0:3000           *:*                                    444";
+        assert_eq!(listening_pid(netstat, 3000), Some(333));
+        assert_eq!(listening_pid(netstat, 4000), None);
+    }
+
+    #[test]
+    fn missing_dependencies_are_noticed() {
+        let root = temp_test_dir("deps");
+        let project = root.join("a/b/app");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("package.json"), r#"{"dependencies":{"vite":"^7"}}"#).unwrap();
+
+        assert!(read_project(&project).unwrap().needs_install);
+        fs::create_dir_all(root.join("a/node_modules")).unwrap();
+        assert!(!read_project(&project).unwrap().needs_install);
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
