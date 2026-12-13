@@ -9,7 +9,11 @@ All notable changes to Beacon are documented here.
 - Choose which `package.json` script a project runs
 - Packages inside monorepos are listed individually
 - Search, copy and clear in project output
-- New app icon and website
+- Install a project's missing dependencies from Beacon
+- When a port is taken, see which program holds it and end it
+- Open a terminal in any project folder
+- Start with Windows, and start pinned projects when Beacon opens
+- New app icon, website and branded installer
 
 ### Changed
 - "Start all" asks first; with pinned projects the main button starts only those, as does the tray menu

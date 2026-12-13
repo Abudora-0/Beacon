@@ -18,6 +18,12 @@ const FILTERS = {
 
 type Filter = keyof typeof FILTERS;
 
+const FAILURES = {
+  port_conflict: "Stopped: port already in use",
+  crashed: "Stopped: exited unexpectedly",
+  install_failed: "Installing dependencies failed",
+};
+
 interface Props {
   projects: Projects;
   selected: string | null;
@@ -121,24 +127,25 @@ function ProjectRow({ p, projects, selected, pinned, onSelect }: RowProps) {
   const script = projects.scriptFor(p);
   const detail = is_self
     ? "This is Beacon's own source folder"
-    : kind === "static"
-      ? "Static site"
-      : script
-        ? `${framework}, ${p.info.package_manager} run ${script}`
-        : `${framework}, no dev script`;
+    : p.status === "installing"
+      ? "Installing dependencies..."
+      : p.failure
+        ? FAILURES[p.failure]
+        : p.info.needs_install
+          ? "Dependencies not installed"
+          : kind === "static"
+            ? "Static site"
+            : script
+              ? `${framework}, ${p.info.package_manager} run ${script}`
+              : `${framework}, no dev script`;
+  const offerInstall = p.info.needs_install && !is_self && !isRunning(p);
 
   return (
     <div className={`row ${selected ? "selected" : ""}`} onClick={() => onSelect(path)}>
       <ProjectIcon p={p} />
       <button className="row-name" title={path}>
         <span>{name}</span>
-        <small className={p.failure ? "bad" : ""}>
-          {p.failure === "port_conflict"
-            ? "Stopped: port already in use"
-            : p.failure === "crashed"
-              ? "Stopped: exited unexpectedly"
-              : detail}
-        </small>
+        <small className={p.failure ? "bad" : offerInstall ? "warn" : ""}>{detail}</small>
       </button>
       {p.port ? (
         <button
@@ -168,14 +175,15 @@ function ProjectRow({ p, projects, selected, pinned, onSelect }: RowProps) {
       </button>
       <button
         className="btn row-action"
-        disabled={!isRunning(p) && !projects.canStart(p)}
+        disabled={!isRunning(p) && !offerInstall && !projects.canStart(p)}
         onClick={(e) => {
           e.stopPropagation();
           if (isRunning(p)) projects.stop(path);
+          else if (offerInstall) projects.install(path);
           else projects.start(path);
         }}
       >
-        {isRunning(p) ? "Stop" : "Start"}
+        {isRunning(p) ? "Stop" : offerInstall ? "Install" : "Start"}
       </button>
     </div>
   );
@@ -203,13 +211,19 @@ const PreviewCard = memo(function PreviewCard({ p, live, selected, onSelect, onS
             sandbox="allow-scripts allow-same-origin"
           />
         ) : (
-          <span>{url ? "Select to preview" : "Waiting for a port..."}</span>
+          <span>
+            {p.status === "installing"
+              ? "Installing dependencies..."
+              : url
+                ? "Select to preview"
+                : "Waiting for a port..."}
+          </span>
         )}
       </div>
       <div className="preview-card-foot">
         <button className="row-name">
           <span>{p.info.name}</span>
-          <small>{p.port ? `localhost:${p.port}` : "starting"}</small>
+          <small>{p.port ? `localhost:${p.port}` : p.status}</small>
         </button>
         {url && (
           <button

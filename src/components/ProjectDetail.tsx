@@ -6,6 +6,7 @@ import type { ProjectState } from "../types";
 import type { Projects } from "../useProjects";
 import { Icon } from "./Icon";
 import { LogPane } from "./LogPane";
+import { PortConflict } from "./PortConflict";
 import { PortStepper } from "./PortStepper";
 import { ProjectIcon } from "./ProjectIcon";
 
@@ -32,6 +33,7 @@ export function ProjectDetail({ p, projects, now, expanded, onExpand, onClose }:
 
   // The built-in server runs inside Beacon, so it has no process to measure.
   const unmeasured = kind === "static" ? "In app" : "...";
+  const installing = p.status === "installing";
   const stats = [
     ["Address", url ? `localhost:${p.port}` : running ? "Detecting..." : "Not running"],
     ["Uptime", running ? formatUptime(p.started_at, now) : "0s"],
@@ -67,7 +69,16 @@ export function ProjectDetail({ p, projects, now, expanded, onExpand, onClose }:
       </header>
 
       {p.failure === "port_conflict" && (
-        <p className="notice">That port is already taken. Set another one below and start again.</p>
+        <PortConflict port={p.conflictPort} projects={projects} path={path} />
+      )}
+
+      {p.info.needs_install && !p.info.is_self && !running && (
+        <div className="notice">
+          <span>This project's dependencies aren't installed.</span>
+          <button className="btn" onClick={() => projects.install(path)}>
+            Run {p.info.package_manager} install
+          </button>
+        </div>
       )}
 
       <div className="detail-actions">
@@ -76,9 +87,11 @@ export function ProjectDetail({ p, projects, now, expanded, onExpand, onClose }:
             <button className="btn danger" onClick={() => projects.stop(path)}>
               <Icon name="stop" size={12} /> Stop
             </button>
-            <button className="btn" onClick={() => projects.restart(path)}>
-              <Icon name="restart" size={14} /> Restart
-            </button>
+            {!installing && (
+              <button className="btn" onClick={() => projects.restart(path)}>
+                <Icon name="restart" size={14} /> Restart
+              </button>
+            )}
           </>
         ) : (
           <button
@@ -101,6 +114,14 @@ export function ProjectDetail({ p, projects, now, expanded, onExpand, onClose }:
           onClick={() => invoke("open_in_editor", { path }).catch((e) => projects.setError(String(e)))}
         >
           <Icon name="code" size={14} />
+        </button>
+        <button
+          className="btn square"
+          aria-label="Open a terminal here"
+          title="Open a terminal here"
+          onClick={() => invoke("open_terminal", { path }).catch((e) => projects.setError(String(e)))}
+        >
+          <Icon name="logs" size={14} />
         </button>
         <button
           className="btn square"

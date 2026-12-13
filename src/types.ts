@@ -8,6 +8,7 @@ export interface ProjectInfo {
   kind: "npm" | "static";
   package_manager: string;
   is_self: boolean;
+  needs_install: boolean;
 }
 
 export interface RunningInfo {
@@ -16,6 +17,7 @@ export interface RunningInfo {
   port: number | null;
   script: string;
   started_at: number;
+  installing: boolean;
 }
 
 export interface StartResult {
@@ -32,11 +34,13 @@ export interface ProcStat {
 export interface ExitInfo {
   path: string;
   unexpected: boolean;
-  reason: "port_conflict" | "crashed" | null;
+  reason: "port_conflict" | "crashed" | "install_failed" | null;
   code: number | null;
+  port: number | null;
+  install: boolean;
 }
 
-export type Status = "stopped" | "starting" | "running";
+export type Status = "stopped" | "starting" | "running" | "installing";
 
 export interface LogLine {
   id: number;
@@ -55,4 +59,5 @@ export interface ProjectState {
   memMb: number | null;
   /** Why the last run ended, when it wasn't stopped on purpose. */
   failure: ExitInfo["reason"];
+  conflictPort: number | null;
 }

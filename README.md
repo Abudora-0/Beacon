@@ -31,6 +31,8 @@ Beacon finds your dev servers, starts them with the right package manager, and s
 - Choose which `package.json` script to run
 - Set the port a project should use, passed as `PORT` and as `--port` for tools that need the flag
 - Serves static sites with a built-in local server
+- Installs missing dependencies with the project's package manager
+- Shows which program holds a busy port and can end it for you
 
 **Shows what is happening**
 
@@ -42,6 +44,8 @@ Beacon finds your dev servers, starts them with the right package manager, and s
 **Stays out of the way**
 
 - Closing the window keeps servers running in the tray
+- Can start with Windows and run your pinned projects
+- Opens a terminal or VS Code in any project folder
 - `Ctrl+K` jumps to any project or command
 - Light and dark themes that follow Windows
 - Checks for and installs updates from Settings

@@ -36,7 +36,7 @@ export function Sidebar({ view, onView, runningCount, roots, onAddFolder, onErro
   return (
     <aside className="sidebar">
       <div className="brand">
-        <Logo />
+        <Logo size={36} />
         <span>Beacon</span>
       </div>
       <nav>

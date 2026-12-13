@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useAutostart } from "../useAutostart";
 import type { Projects } from "../useProjects";
 import type { useUpdater } from "../useUpdater";
 import type { ThemePreference } from "../useTheme";
@@ -13,6 +14,8 @@ interface Props {
   onShowPreviews: (show: boolean) => void;
   onAddFolder: () => void;
   onExcludeFolder: () => void;
+  startPinned: boolean;
+  onStartPinned: (on: boolean) => void;
 }
 
 export function SettingsView({
@@ -24,7 +27,10 @@ export function SettingsView({
   onShowPreviews,
   onAddFolder,
   onExcludeFolder,
+  startPinned,
+  onStartPinned,
 }: Props) {
+  const autostart = useAutostart(projects.setError);
   return (
     <div className="settings">
       <Group title="Folders">
@@ -81,6 +87,35 @@ export function SettingsView({
               aria-label="Live previews"
               checked={showPreviews}
               onChange={(e) => onShowPreviews(e.target.checked)}
+            />
+          }
+        />
+      </Group>
+
+      <Group title="Startup">
+        <Setting
+          title="Start with Windows"
+          hint="Beacon opens quietly in the system tray when you sign in."
+          action={
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label="Start with Windows"
+              checked={autostart.enabled}
+              onChange={(e) => autostart.set(e.target.checked)}
+            />
+          }
+        />
+        <Setting
+          title="Start pinned projects"
+          hint="Run your pinned projects as soon as Beacon opens."
+          action={
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label="Start pinned projects"
+              checked={startPinned}
+              onChange={(e) => onStartPinned(e.target.checked)}
             />
           }
         />
