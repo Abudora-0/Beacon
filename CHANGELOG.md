@@ -2,7 +2,7 @@
 
 All notable changes to Beacon are documented here.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-13
 
 ### Added
 - New interface with light and dark themes, a details pane, live previews of running projects, a Ports view and a `Ctrl+K` command palette
