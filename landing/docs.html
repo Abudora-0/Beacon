@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beacon docs</title>
+  <meta name="description" content="How to install Beacon, add your folders, run projects, set ports and fix common problems." />
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="128x128" href="/assets/favicon-128.png" />
+  <link rel="preload" href="/fonts/albert-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/docs.css" />
+</head>
+<body class="docs-page">
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="/">
+      <img src="/assets/logo.svg" alt="" width="30" height="30" />
+      Beacon
+    </a>
+    <nav aria-label="Main">
+      <a href="/#start">How it works</a>
+      <a href="/#features">Features</a>
+      <a href="/docs" aria-current="page">Docs</a>
+      <a href="https://github.com/Abudora-0/Beacon">GitHub</a>
+      <a class="btn lamp" href="/download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main class="docs">
+  <nav class="docs-toc" aria-label="On this page">
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#add-your-projects">Add your projects</a></li>
+      <li><a href="#start-and-stop">Start and stop</a></li>
+      <li><a href="#ports">Ports</a></li>
+      <li><a href="#output-preview-and-usage">Output, preview and usage</a></li>
+      <li><a href="#the-tray-and-startup">The tray and startup</a></li>
+      <li><a href="#shortcuts">Shortcuts</a></li>
+      <li><a href="#troubleshooting">Troubleshooting</a></li>
+    </ul>
+  </nav>
+  <article class="docs-body">
+    <h1>Beacon docs</h1>
+    <div class="docs-lead"><p>Beacon finds the web projects on your PC and runs them for you. This page covers setup, every part of the app, and what to do when a project will not start.</p>
+</div>
+<section id="install">
+<h2>Install</h2>
+<ol>
+<li><a href="/download">Download the installer</a> and open it. There is also an <a href="/download/msi">MSI package</a> if you deploy software that way.</li>
+<li>If SmartScreen appears, choose <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not code signed.</li>
+<li>Open Beacon from the Start menu.</li>
+</ol>
+<p>Beacon runs on 64-bit Windows 10 and 11. To run Node projects you also need <a href="https://nodejs.org">Node.js</a> and whichever package manager each project uses. Plain HTML sites need nothing extra.</p>
+<h3 id="install-update">Update</h3>
+<p>Open <strong>Settings</strong> and check for updates. Beacon downloads the new version and installs it. Stop your servers first, since they end when the app restarts.</p>
+</section>
+<section id="add-your-projects">
+<h2>Add your projects</h2>
+<p>Choose <strong>Add folder</strong> and pick a folder that holds your projects. You can add several. Beacon looks up to five levels deep and lists what it can run:</p>
+<ul>
+<li>Node projects, which are folders with a <code>package.json</code></li>
+<li>each package inside a monorepo, as its own entry</li>
+<li>plain HTML sites, which are folders with an <code>index.html</code> and no <code>package.json</code></li>
+</ul>
+<p>It always skips <code>node_modules</code>, <code>dist</code>, <code>build</code>, <code>target</code> and folders whose name starts with a dot. To leave out anything else, add it under <strong>Settings > Excluded folders</strong>.</p>
+<p>Projects are listed by folder name. If two share a name such as <code>frontend</code>, the folder above is added so you can tell them apart.</p>
+</section>
+<section id="start-and-stop">
+<h2>Start and stop</h2>
+<p>Press <strong>Start</strong> on a project. When its server is ready, the port appears and you can open the site in your browser.</p>
+<p>Beacon runs the <code>dev</code> script, or <code>start</code> or <code>serve</code> if there is no <code>dev</code>. To use another, open the project and choose it under <strong>Scripts</strong>. The choice is remembered.</p>
+<h3 id="start-and-stop-which-package-manager-is-used">Which package manager is used</h3>
+<div class="docs-table"><table>
+<thead><tr><th scope="col">Found in the project</th><th scope="col">Used</th></tr></thead>
+<tbody>
+<tr><td><code>packageManager</code> in <code>package.json</code></td><td>The one named there</td></tr>
+<tr><td><code>pnpm-lock.yaml</code></td><td>pnpm</td></tr>
+<tr><td><code>yarn.lock</code></td><td>yarn</td></tr>
+<tr><td><code>bun.lockb</code> or <code>bun.lock</code></td><td>bun</td></tr>
+<tr><td><code>package-lock.json</code></td><td>npm</td></tr>
+</tbody>
+</table></div>
+<h3 id="start-and-stop-several-at-once">Several at once</h3>
+<p>Pin the projects you work on every day. The main button then starts only those, and so does the tray menu. Without pins it starts everything, after asking you first.</p>
+<h3 id="start-and-stop-missing-dependencies">Missing dependencies</h3>
+<p>If a project was never installed, Beacon says so and offers to run the install with the project's own package manager.</p>
+</section>
+<section id="ports">
+<h2>Ports</h2>
+<p>The <strong>Ports</strong> view lists every port your running projects use.</p>
+<h3 id="ports-set-a-port">Set a port</h3>
+<p>Open a project and enter a port. Beacon passes it as the <code>PORT</code> variable. Vite, Next.js, Astro and similar tools ignore that variable, so they also get <code>--port</code>. If your script already contains a port, Beacon leaves it alone.</p>
+<h3 id="ports-when-a-port-is-taken">When a port is taken</h3>
+<p>Beacon shows which program is using the port. You can end that program and start your project in one step, or enter a different port.</p>
+</section>
+<section id="output-preview-and-usage">
+<h2>Output, preview and usage</h2>
+<p>Open a project to see its details:</p>
+<ul>
+<li><strong>Output</strong> shows what the server prints. You can search, copy and clear it, and it stays after a crash.</li>
+<li><strong>Preview</strong> shows the running site inside Beacon.</li>
+<li><strong>Scripts</strong> lists what is in <code>package.json</code>.</li>
+</ul>
+<p>Above them are the address, uptime, CPU and memory. The numbers cover the server and every process it started.</p>
+<p>Previews use memory. Turn them off under <strong>Settings > Live previews</strong>.</p>
+</section>
+<section id="the-tray-and-startup">
+<h2>The tray and startup</h2>
+<p>Closing the window does not stop your servers. Beacon moves to the system tray and they keep running. To stop everything, choose <strong>Quit</strong> in the sidebar or the tray menu.</p>
+<p>In Settings you can let Beacon start with Windows, and start your pinned projects as soon as it opens.</p>
+</section>
+<section id="shortcuts">
+<h2>Shortcuts</h2>
+<div class="docs-table"><table>
+<thead><tr><th scope="col">Key</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><td><kbd>Ctrl</kbd> <kbd>K</kbd></td><td>Search projects and commands</td></tr>
+</tbody>
+</table></div>
+<p>Type part of a project name to jump to it, or a command such as "Start pinned projects".</p>
+</section>
+<section id="troubleshooting">
+<h2>Troubleshooting</h2>
+<h3 id="troubleshooting-a-project-is-not-in-the-list">A project is not in the list</h3>
+<p>Check that it has a <code>package.json</code> or an <code>index.html</code>, that it is no more than five folders below the one you added, and that it is not under an excluded folder.</p>
+<h3 id="troubleshooting-it-starts-but-no-port-appears">It starts, but no port appears</h3>
+<p>Beacon reads the port from the output. It understands local addresses such as <code>localhost:3000</code> and lines such as "listening on port 5000". If your server prints nothing like that, add a line that does.</p>
+<h3 id="troubleshooting-the-preview-is-blank">The preview is blank</h3>
+<p>Some sites tell browsers not to show them inside another page. Open the site in your browser instead.</p>
+<h3 id="troubleshooting-the-command-was-not-found">The command was not found</h3>
+<p>The package manager is not installed or not on your <code>PATH</code>. Install it, then restart Beacon.</p>
+<h3 id="troubleshooting-something-else">Something else</h3>
+<p>Copy the output and <a href="https://github.com/Abudora-0/Beacon/issues">open an issue</a> with your Beacon version and what you expected to happen.</p>
+</section>
+  </article>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="about">
+      <a class="brand" href="/"><img src="/assets/logo.svg" alt="" width="30" height="30" />Beacon</a>
+      <p>A free Windows app for running local dev servers. Built with Tauri, Rust and React.</p>
+    </div>
+    <nav aria-label="Product">
+      <h2>Beacon</h2>
+      <a href="/download">Download</a>
+      <a href="/#features">Features</a>
+      <a href="https://github.com/Abudora-0/Beacon/blob/main/CHANGELOG.md">Changelog</a>
+    </nav>
+    <nav aria-label="Help">
+      <h2>Help</h2>
+      <a href="/docs" aria-current="page">Docs</a>
+      <a href="/docs#troubleshooting">Troubleshooting</a>
+      <a href="https://github.com/Abudora-0/Beacon/issues">Report a problem</a>
+    </nav>
+    <nav aria-label="Source">
+      <h2>Source</h2>
+      <a href="https://github.com/Abudora-0/Beacon">Code on GitHub</a>
+      <a href="https://github.com/Abudora-0/Beacon/blob/main/LICENSE">MIT license</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

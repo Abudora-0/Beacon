@@ -3,101 +3,152 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<meta name="color-scheme" content="light dark" />
 <title>Beacon: run your local projects from one window</title>
 <meta name="description" content="Beacon is a free Windows app that finds your dev servers, starts them with the right package manager, and shows their ports and output." />
 <meta property="og:title" content="Beacon" />
 <meta property="og:description" content="A free Windows app for running your local dev servers from one window." />
-<meta property="og:image" content="assets/screenshot.png" />
+<meta property="og:image" content="https://beacondev.vercel.app/assets/screenshot.png" />
 <meta property="og:type" content="website" />
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png" />
 <link rel="icon" type="image/png" sizes="128x128" href="assets/favicon-128.png" />
+<link rel="preload" href="fonts/albert-sans.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
 
-<header class="wrap nav">
-  <a class="brand" href="./">
-    <img src="assets/logo.svg" alt="" width="28" height="28" />
-    Beacon
-  </a>
-  <nav aria-label="Main">
-    <a href="#features">Features</a>
-    <a href="https://github.com/Abudora-0/beacon">GitHub</a>
-    <a class="btn primary" href="https://github.com/Abudora-0/beacon/releases/latest">Download</a>
-  </nav>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="./">
+      <img src="assets/logo.svg" alt="" width="30" height="30" />
+      Beacon
+    </a>
+    <nav aria-label="Main">
+      <a href="#start">How it works</a>
+      <a href="#features">Features</a>
+      <a href="docs">Docs</a>
+      <a href="https://github.com/Abudora-0/Beacon">GitHub</a>
+      <a class="btn lamp" href="/download">Download</a>
+    </nav>
+  </div>
 </header>
 
 <main>
-  <section class="wrap hero">
-    <h1>Run all your local projects from one window</h1>
-    <p class="lead">Beacon finds your dev servers, starts them with the right package manager, and shows their ports and output.</p>
-    <div class="actions">
-      <a class="btn primary large" href="https://github.com/Abudora-0/beacon/releases/latest">Download for Windows</a>
-      <a class="btn large" href="https://github.com/Abudora-0/beacon">View source</a>
+  <section class="hero">
+    <div class="wrap intro">
+      <h1>Run all your local projects from one window</h1>
+      <div>
+        <p class="lead">Beacon finds your dev servers, starts them with the right package manager, and shows their ports and output.</p>
+        <div class="actions">
+          <a class="btn lamp large" href="/download">Download for Windows</a>
+          <a class="btn ghost large" href="docs">Read the docs</a>
+        </div>
+        <p class="note">Version 1.4.0, 3.5 MB. Free, MIT licensed.</p>
+      </div>
     </div>
-    <p class="note">Free and open source under the MIT license.</p>
+
+    <div class="harbour" id="harbour">
+      <div class="wrap lamps" role="group" aria-label="Demo projects. Press one to start or stop it.">
+        <button class="mast" style="--h: 150px" data-name="storefront" data-cmd="pnpm run dev" data-port="5173" data-ready="VITE ready in 412 ms" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">storefront</span><span class="port">stopped</span></button>
+        <button class="mast" style="--h: 96px" data-name="api-server" data-cmd="npm run dev" data-port="4000" data-ready="Listening on port 4000" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">api-server</span><span class="port">stopped</span></button>
+        <button class="mast" style="--h: 184px" data-name="admin" data-cmd="yarn dev" data-port="3000" data-ready="Next.js ready in 1.9 s" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">admin</span><span class="port">stopped</span></button>
+        <button class="mast" style="--h: 118px" data-name="handbook" data-cmd="bun run dev" data-port="4321" data-ready="astro ready in 890 ms" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">handbook</span><span class="port">stopped</span></button>
+        <button class="mast" style="--h: 160px" data-name="portfolio" data-cmd="built-in static server" data-port="8080" data-ready="Serving index.html" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">portfolio</span><span class="port">stopped</span></button>
+      </div>
+      <div class="shore">
+        <div class="wrap console">
+          <p id="log" role="status">Press a lamp to start that project.</p>
+          <button class="btn ghost" id="all" type="button">Start all</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap app">
+    <h2>This is the app itself</h2>
     <picture class="shot">
       <source srcset="assets/screenshot-dark.png" media="(prefers-color-scheme: dark)" />
-      <img src="assets/screenshot.png" width="1980" height="1260"
+      <img src="assets/screenshot.png" width="1980" height="1260" loading="lazy"
         alt="Beacon showing three running projects with live previews, and the details and output of one of them" />
     </picture>
   </section>
 
-  <section class="wrap" id="features">
-    <h2>What it does</h2>
-    <div class="columns">
-      <div>
-        <h3>Finds your projects</h3>
-        <ul>
-          <li>Scans the folders you choose for Node projects and plain HTML sites</li>
-          <li>Lists the packages inside a monorepo one by one</li>
-          <li>Picks npm, pnpm, yarn or bun from each project's lockfile</li>
-          <li>Skips any folder you exclude</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Runs them</h3>
-        <ul>
-          <li>Start, stop and restart with one click, or start your pinned set together</li>
-          <li>Choose which script from package.json to run</li>
-          <li>Set the port a project should use</li>
-          <li>Serves static sites itself, with nothing to install or configure</li>
-          <li>Installs missing dependencies and frees a busy port</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Shows what is happening</h3>
-        <ul>
-          <li>Output you can search and copy, kept after a crash</li>
-          <li>Port, uptime, CPU and memory for each project</li>
-          <li>Live previews of your running sites</li>
-          <li>A notification when something crashes or a port is taken</li>
-          <li>Can start with Windows and run your pinned projects</li>
-        </ul>
-      </div>
+  <section class="wrap" id="start">
+    <h2>What happens when you press Start</h2>
+    <ol class="sequence">
+      <li><h3>It reads the project</h3><p>The lockfile or <code>packageManager</code> field decides between npm, pnpm, yarn and bun.</p></li>
+      <li><h3>It runs your script</h3><p>That is <code>dev</code>, <code>start</code> or <code>serve</code>, whichever comes first, or any script you pick. If you set a port, it goes along as <code>PORT</code> and <code>--port</code>.</p></li>
+      <li><h3>It watches the output</h3><p>The port is taken from what the server prints. Beacon waits until that port accepts a connection before it says ready.</p></li>
+      <li><h3>It keeps an eye on it</h3><p>CPU and memory are measured over the whole process tree. You get a notification if the project crashes.</p></li>
+    </ol>
+  </section>
+
+  <section class="deep" id="features">
+    <div class="wrap">
+      <h2>What it takes off your hands</h2>
+      <dl class="jobs">
+        <div><dt>Finding everything</dt><dd>Point it at a folder. It lists Node projects, each package in a monorepo and plain HTML sites, and skips the folders you exclude.</dd></div>
+        <div><dt>A busy port</dt><dd>Beacon names the program that holds it. End that program and start in one step, or set another port.</dd></div>
+        <div><dt>Missing dependencies</dt><dd>If a project was never installed, one button runs the install with its own package manager.</dd></div>
+        <div><dt>Plain HTML sites</dt><dd>They are served by a small server inside Beacon, so there is nothing to install or configure.</dd></div>
+        <div><dt>Closing the window</dt><dd>Your servers keep running and Beacon moves to the tray. Quit stops all of them.</dd></div>
+        <div><dt>Every morning</dt><dd>Pin the projects you use daily. Beacon can start with Windows and bring them up on its own.</dd></div>
+      </dl>
     </div>
   </section>
 
-  <section class="wrap">
-    <h2>Get started</h2>
-    <ol class="steps">
-      <li><strong>Install Beacon</strong> from the latest release. Your Node projects also need Node.js and their package manager.</li>
-      <li><strong>Choose a folder</strong> that holds your projects.</li>
-      <li><strong>Press Start.</strong> Close the window whenever you like and your servers keep running from the system tray.</li>
-    </ol>
-    <p class="keys">Press <kbd>Ctrl</kbd> <kbd>K</kbd> inside Beacon to jump to any project or command.</p>
+  <section class="wrap reads">
+    <div>
+      <h2>It knows your stack</h2>
+      <p class="lead">The framework is read from package.json, so every project gets the right label and the right port flag.</p>
+    </div>
+    <ul class="stack">
+      <li>Next.js</li><li>Vite</li><li>React</li><li>Vue</li><li>Nuxt</li><li>Svelte</li><li>SvelteKit</li><li>Astro</li><li>Angular</li><li>Remix</li><li>NestJS</li><li>Express</li><li>Fastify</li><li>Electron</li><li>Tauri</li><li>HTML, CSS and JS</li>
+    </ul>
+  </section>
+
+  <section class="wrap get" id="download">
+    <div>
+      <h2>Get Beacon 1.4.0</h2>
+      <p>For 64-bit Windows 10 and 11. Your Node projects also need Node.js and their package manager.</p>
+      <div class="actions">
+        <a class="btn lamp large" href="/download">Download the installer</a>
+        <a class="btn large" href="/download/msi">MSI package</a>
+      </div>
+    </div>
+    <div class="aside">
+      <h3>If Windows shows a warning</h3>
+      <p>The installer is not code signed, so SmartScreen may stop it the first time. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+      <p>New versions can be installed from Settings inside the app.</p>
+    </div>
   </section>
 </main>
 
-<footer class="wrap">
-  <span>Beacon is built with Tauri and React.</span>
-  <span class="footer-links">
-    <a href="https://github.com/Abudora-0/beacon/releases">Releases</a>
-    <a href="https://github.com/Abudora-0/beacon/blob/main/CHANGELOG.md">Changelog</a>
-    <a href="https://github.com/Abudora-0/beacon/blob/main/LICENSE">License</a>
-  </span>
+<footer class="foot">
+  <div class="wrap">
+    <div class="about">
+      <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="30" height="30" />Beacon</a>
+      <p>A free Windows app for running local dev servers. Built with Tauri, Rust and React.</p>
+    </div>
+    <nav aria-label="Product">
+      <h2>Beacon</h2>
+      <a href="/download">Download</a>
+      <a href="#features">Features</a>
+      <a href="https://github.com/Abudora-0/Beacon/blob/main/CHANGELOG.md">Changelog</a>
+    </nav>
+    <nav aria-label="Help">
+      <h2>Help</h2>
+      <a href="docs">Docs</a>
+      <a href="docs#troubleshooting">Troubleshooting</a>
+      <a href="https://github.com/Abudora-0/Beacon/issues">Report a problem</a>
+    </nav>
+    <nav aria-label="Source">
+      <h2>Source</h2>
+      <a href="https://github.com/Abudora-0/Beacon">Code on GitHub</a>
+      <a href="https://github.com/Abudora-0/Beacon/blob/main/LICENSE">MIT license</a>
+    </nav>
+  </div>
 </footer>
 
+<script src="harbour.js" defer></script>
 </body>
 </html>

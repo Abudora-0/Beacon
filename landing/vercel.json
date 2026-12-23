@@ -1,4 +1,23 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
-  "trailingSlash": false
+  "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/download",
+      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.0/Beacon_1.4.0_x64-setup.exe",
+      "permanent": false
+    },
+    {
+      "source": "/download/msi",
+      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.0/Beacon_1.4.0_x64_en-US.msi",
+      "permanent": false
+    }
+  ],
+  "headers": [
+    {
+      "source": "/fonts/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+    }
+  ]
 }
