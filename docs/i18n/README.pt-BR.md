@@ -40,6 +40,10 @@ Beacon encontra seus servidores de desenvolvimento, inicia cada um com o gerenci
 
 ## Como funciona
 
+<p align="center">
+  <img src="../../.github/how-it-works.svg" alt="Beacon: Como funciona">
+</p>
+
 1. O Beacon percorre as pastas e lê o `package.json` e o lockfile para escolher npm, pnpm, yarn ou bun.
 2. O script roda em segundo plano e a porta é lida da saída dele.
 3. Ao parar, todos os processos filhos são encerrados, e a porta fica livre.

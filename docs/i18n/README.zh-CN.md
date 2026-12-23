@@ -40,6 +40,10 @@ Beacon 会找到你的开发服务器，用正确的包管理器启动，并显�
 
 ## 工作原理
 
+<p align="center">
+  <img src="../../.github/how-it-works.svg" alt="Beacon: 工作原理">
+</p>
+
 1. Beacon 扫描文件夹，读取 `package.json` 和 lockfile 来选择 npm、pnpm、yarn 或 bun。
 2. 脚本在后台运行，端口从它的输出中读取。
 3. 停止时会结束全部子进程，端口随之释放。

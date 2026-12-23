@@ -66,6 +66,10 @@ Beacon finds your dev servers, starts them with the right package manager, and s
 
 ## How it works
 
+<p align="center">
+  <img src=".github/how-it-works.svg" alt="Beacon scans your folders, picks the right package manager, starts the dev server, reads its port and later stops every process it started.">
+</p>
+
 1. Beacon walks the folders you chose, up to five levels deep, and lists every folder with a `package.json` or a plain HTML page.
 2. For a Node project it reads `packageManager` or the lockfile to pick npm, pnpm, yarn or bun, and reads the scripts you can run.
 3. Start runs the script as a hidden child process. If you set a port, Beacon passes it as `PORT`, and as `--port` for tools that need the flag. Plain HTML sites are served by a small server inside Beacon.
