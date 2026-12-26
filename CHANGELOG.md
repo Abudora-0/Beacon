@@ -2,7 +2,7 @@
 
 All notable changes to Beacon are documented here.
 
-## [Unreleased]
+## [1.4.1] - 2026-12-26
 
 ### Changed
 - Scrollbars are hidden throughout the app; scrolling works as before

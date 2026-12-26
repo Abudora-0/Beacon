@@ -1,6 +1,6 @@
 [package]
 name = "beacon"
-version = "1.4.0"
+version = "1.4.1"
 description = "Local dev-server control center"
 authors = ["Beacon"]
 edition = "2021"
