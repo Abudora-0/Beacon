@@ -27,7 +27,7 @@
       <a href="#features">Features</a>
       <a href="docs">Docs</a>
       <a href="https://github.com/Abudora-0/Beacon">GitHub</a>
-      <a class="btn lamp" href="/download">Download</a>
+      <a class="btn primary" href="/download">Download</a>
     </nav>
   </div>
 </header>
@@ -35,30 +35,52 @@
 <main>
   <section class="hero">
     <div class="wrap intro">
-      <h1>Run all your local projects from one window</h1>
       <div>
+        <h1>Run all your local projects from one window</h1>
         <p class="lead">Beacon finds your dev servers, starts them with the right package manager, and shows their ports and output.</p>
         <div class="actions">
-          <a class="btn lamp large" href="/download">Download for Windows</a>
-          <a class="btn ghost large" href="docs">Read the docs</a>
+          <a class="btn primary large" href="/download">Download for Windows</a>
+          <a class="btn large" href="docs">Read the docs</a>
         </div>
         <p class="note">Version 1.4.0, 3.5 MB. Free, MIT licensed.</p>
       </div>
-    </div>
 
-    <div class="harbour" id="harbour">
-      <div class="wrap lamps" role="group" aria-label="Demo projects. Press one to start or stop it.">
-        <button class="mast" style="--h: 150px" data-name="storefront" data-cmd="pnpm run dev" data-port="5173" data-ready="VITE ready in 412 ms" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">storefront</span><span class="port">stopped</span></button>
-        <button class="mast" style="--h: 96px" data-name="api-server" data-cmd="npm run dev" data-port="4000" data-ready="Listening on port 4000" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">api-server</span><span class="port">stopped</span></button>
-        <button class="mast" style="--h: 184px" data-name="admin" data-cmd="yarn dev" data-port="3000" data-ready="Next.js ready in 1.9 s" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">admin</span><span class="port">stopped</span></button>
-        <button class="mast" style="--h: 118px" data-name="handbook" data-cmd="bun run dev" data-port="4321" data-ready="astro ready in 890 ms" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">handbook</span><span class="port">stopped</span></button>
-        <button class="mast" style="--h: 160px" data-name="portfolio" data-cmd="built-in static server" data-port="8080" data-ready="Serving index.html" aria-pressed="false"><span class="light"></span><span class="pole"></span><span class="name">portfolio</span><span class="port">stopped</span></button>
-      </div>
-      <div class="shore">
-        <div class="wrap console">
-          <p id="log" role="status">Press a lamp to start that project.</p>
-          <button class="btn ghost" id="all" type="button">Start all</button>
+      <div class="board" role="group" aria-label="Demo projects. Press one to start or stop it.">
+        <div class="board-head">
+          <p>Press a project to start it</p>
+          <button class="btn" id="all" type="button">Start all</button>
         </div>
+        <button class="slot" type="button" data-port="5173" data-ready="VITE ready in 412 ms" aria-pressed="false">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="who"><span class="name">storefront</span><span class="cmd">pnpm run dev</span></span>
+          <span class="port" aria-hidden="true"></span>
+          <span class="sr-only state">stopped</span>
+        </button>
+        <button class="slot" type="button" data-port="4000" data-ready="Listening on port 4000" aria-pressed="false">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="who"><span class="name">api-server</span><span class="cmd">npm run dev</span></span>
+          <span class="port" aria-hidden="true"></span>
+          <span class="sr-only state">stopped</span>
+        </button>
+        <button class="slot" type="button" data-port="3000" data-ready="Next.js ready in 1.9 s" aria-pressed="false">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="who"><span class="name">admin</span><span class="cmd">yarn dev</span></span>
+          <span class="port" aria-hidden="true"></span>
+          <span class="sr-only state">stopped</span>
+        </button>
+        <button class="slot" type="button" data-port="4321" data-ready="astro ready in 890 ms" aria-pressed="false">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="who"><span class="name">handbook</span><span class="cmd">bun run dev</span></span>
+          <span class="port" aria-hidden="true"></span>
+          <span class="sr-only state">stopped</span>
+        </button>
+        <button class="slot" type="button" data-port="8080" data-ready="Serving index.html" aria-pressed="false">
+          <span class="switch" aria-hidden="true"></span>
+          <span class="who"><span class="name">portfolio</span><span class="cmd">built-in static server</span></span>
+          <span class="port" aria-hidden="true"></span>
+          <span class="sr-only state">stopped</span>
+        </button>
+        <p id="log" role="status">Nothing is running yet.</p>
       </div>
     </div>
   </section>
@@ -111,7 +133,7 @@
       <h2>Get Beacon 1.4.0</h2>
       <p>For 64-bit Windows 10 and 11. Your Node projects also need Node.js and their package manager.</p>
       <div class="actions">
-        <a class="btn lamp large" href="/download">Download the installer</a>
+        <a class="btn primary large" href="/download">Download the installer</a>
         <a class="btn large" href="/download/msi">MSI package</a>
       </div>
     </div>
@@ -149,6 +171,6 @@
   </div>
 </footer>
 
-<script src="harbour.js" defer></script>
+<script src="board.js" defer></script>
 </body>
 </html>

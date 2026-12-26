@@ -144,8 +144,13 @@ struct ExitPayload {
 fn detect_port(line: &str) -> Option<u16> {
     static URL: OnceLock<Regex> = OnceLock::new();
     static PHRASE: OnceLock<Regex> = OnceLock::new();
+    static SERVICE: OnceLock<Regex> = OnceLock::new();
     let url = URL.get_or_init(|| {
         Regex::new(r"(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})").unwrap()
+    });
+    // A server often prints the database it connects to before its own address.
+    let service = SERVICE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://\S*").unwrap()
     });
     let phrase = PHRASE.get_or_init(|| {
         Regex::new(
@@ -153,8 +158,9 @@ fn detect_port(line: &str) -> Option<u16> {
         )
         .unwrap()
     });
-    url.captures(line)
-        .or_else(|| phrase.captures(line))
+    let line = service.replace_all(line, "");
+    url.captures(&line)
+        .or_else(|| phrase.captures(&line))
         .and_then(|c| c[1].parse().ok())
 }
 
@@ -602,7 +608,8 @@ fn count_subdirs(dir: &Path) -> usize {
 /// A folder with its own package.json is an npm project (see
 /// `read_package_tree` for workspaces). Otherwise we recurse *first*
 /// (when depth allows) and only fall back to treating `dir` itself as a
-/// static (index.html) project if recursion turned up nothing deeper.
+/// static (index.html) project if recursion turned up nothing deeper, or only
+/// static pages (then both are listed).
 /// This matters because a category folder (e.g. "HTML CSS JS Projects"
 /// holding 30 unrelated demo folders) can itself have a stray top-level
 /// index.html, a landing/index page for the whole collection, which
@@ -651,9 +658,15 @@ fn scan_dir(dir: &Path, depth: u32, excluded: &HashSet<String>) -> Vec<ProjectIn
                 found.push(info);
             }
         } else {
-            if nested.len() == 1 && count_subdirs(&path) <= 3 {
+            // A site with pages in subfolders: list it as well as them.
+            let site = nested
+                .iter()
+                .all(|p| p.kind == "static")
+                .then(|| read_static_project(&path))
+                .flatten();
+            if site.is_none() && nested.len() == 1 && count_subdirs(&path) <= 3 {
                 nested[0].name = name.clone();
-            } else if nested.len() > 1 {
+            } else {
                 // Several sibling projects under one wrapper folder (e.g. a
                 // frontend/backend split), a generically-named one on its
                 // own is ambiguous once it's flattened into the dashboard's
@@ -664,6 +677,7 @@ fn scan_dir(dir: &Path, depth: u32, excluded: &HashSet<String>) -> Vec<ProjectIn
                     }
                 }
             }
+            found.extend(site);
             found.append(&mut nested);
         }
     }
@@ -1001,6 +1015,19 @@ fn resolve_static_path(root: &Path, url_path: &str) -> Option<PathBuf> {
     Some(file_path)
 }
 
+/// A folder asked for without its slash has to redirect, or the relative links
+/// on its index page resolve one level too high.
+fn folder_redirect(root: &Path, raw_path: &str) -> Option<String> {
+    let url_path = raw_path.split(['?', '#']).next().unwrap_or("/");
+    if url_path.ends_with('/') || url_path.ends_with("index.html") {
+        return None;
+    }
+    resolve_static_path(root, url_path)?
+        .ends_with("index.html")
+        // One leading slash, so the target can't be read as another host.
+        .then(|| format!("/{}/", url_path.trim_start_matches('/')))
+}
+
 fn handle_static_request(mut stream: TcpStream, root: &Path, app: &AppHandle, log_path: &str) {
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -1015,6 +1042,14 @@ fn handle_static_request(mut stream: TcpStream, root: &Path, app: &AppHandle, lo
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let raw_path = parts.next().unwrap_or("/");
+
+    if let Some(location) = folder_redirect(root, raw_path) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
 
     let Some(file_path) = resolve_static_path(root, raw_path) else {
         let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1043,36 +1078,29 @@ fn handle_static_request(mut stream: TcpStream, root: &Path, app: &AppHandle, lo
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
+    if method != "HEAD" {
+        let _ = stream.write_all(&body);
+    }
 }
 
 fn serve_static(app: AppHandle, path: String, listener: TcpListener, stop_flag: Arc<AtomicBool>) {
-    listener.set_nonblocking(true).ok();
     let root = PathBuf::from(&path);
-    loop {
+    // Blocks while idle; stopping sets the flag and then connects to wake it.
+    for stream in listener.incoming() {
         if stop_flag.load(Ordering::Relaxed) {
             break;
         }
-        match listener.accept() {
-            Ok((stream, _)) => {
-                // Windows sockets inherit non-blocking mode from the listener,
-                // which would truncate large responses.
-                if stream.set_nonblocking(false).is_err() {
-                    continue;
-                }
-                let root = root.clone();
-                let app2 = app.clone();
-                let path2 = path.clone();
-                std::thread::spawn(move || handle_static_request(stream, &root, &app2, &path2));
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(_) => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
+        let Ok(stream) = stream else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let root = root.clone();
+        let app = app.clone();
+        let path = path.clone();
+        std::thread::spawn(move || handle_static_request(stream, &root, &app, &path));
     }
+    // Freed before the exit is announced, so a restart can bind the same port.
+    drop(listener);
     let state: State<'_, StaticServerMap> = app.state();
     state.lock().unwrap().remove(&path);
     let _ = app.emit(
@@ -1126,10 +1154,14 @@ fn start_static_project(app: AppHandle, path: String, port: Option<u16>) -> Resu
 }
 
 fn do_stop_static(app: &AppHandle, path: &str) -> Result<(), String> {
-    let sstate: State<'_, StaticServerMap> = app.state();
-    let map = sstate.lock().unwrap();
-    let server = map.get(path).ok_or("Project is not running")?;
-    server.stop_flag.store(true, Ordering::Relaxed);
+    let port = {
+        let sstate: State<'_, StaticServerMap> = app.state();
+        let map = sstate.lock().unwrap();
+        let server = map.get(path).ok_or("Project is not running")?;
+        server.stop_flag.store(true, Ordering::Relaxed);
+        server.port
+    };
+    let _ = TcpStream::connect(("127.0.0.1", port));
     Ok(())
 }
 
@@ -1138,10 +1170,16 @@ fn stop_static_project(app: AppHandle, path: String) -> Result<(), String> {
     do_stop_static(&app, &path)
 }
 
-fn kill_tree(pid: u32) {
-    let _ = hidden_command("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .output();
+/// Ends each process with everything it started.
+fn kill_trees(pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let mut cmd = hidden_command("taskkill");
+    for pid in pids {
+        cmd.args(["/PID", &pid.to_string()]);
+    }
+    let _ = cmd.args(["/T", "/F"]).output();
 }
 
 fn do_stop(app: &AppHandle, path: &str) -> Result<(), String> {
@@ -1154,12 +1192,13 @@ fn do_stop(app: &AppHandle, path: &str) -> Result<(), String> {
     };
     // taskkill /T kills the whole npm -> node tree; the waiter thread then
     // removes the entry and emits the exit event.
-    kill_tree(pid);
+    kill_trees(&[pid]);
     Ok(())
 }
 
+// Async: taskkill takes long enough to freeze the window.
 #[tauri::command]
-fn stop_project(app: AppHandle, path: String) -> Result<(), String> {
+async fn stop_project(app: AppHandle, path: String) -> Result<(), String> {
     do_stop(&app, &path)
 }
 
@@ -1301,7 +1340,7 @@ async fn free_port(port: u16, pid: u32) -> Result<(), String> {
     if pid <= 4 || pid == std::process::id() {
         return Err("Beacon won't end that process.".into());
     }
-    kill_tree(pid);
+    kill_trees(&[pid]);
     for _ in 0..20 {
         if port_pid(port).is_none() {
             return Ok(());
@@ -1314,7 +1353,9 @@ async fn free_port(port: u16, pid: u32) -> Result<(), String> {
 /// Open Windows Terminal in the project folder, or a command prompt without it.
 #[tauri::command]
 fn open_terminal(path: String) -> Result<(), String> {
-    if Command::new("wt").arg("-d").arg(&path).spawn().is_ok() {
+    // Windows Terminal reads a bare ; as the start of another command.
+    let folder = path.replace(';', "\\;");
+    if Command::new("wt").arg("-d").arg(folder).spawn().is_ok() {
         return Ok(());
     }
     let mut cmd = Command::new("cmd");
@@ -1392,7 +1433,7 @@ pub fn run() {
         ))
         .manage(ProcessMap::default())
         .manage(StaticServerMap::default())
-        .manage(SysState::new(System::new_all()))
+        .manage(SysState::new(System::new()))
         .invoke_handler(tauri::generate_handler![
             scan_projects,
             start_project,
@@ -1452,7 +1493,10 @@ pub fn run() {
                     "start_all" => {
                         let _ = app.emit("tray-start", ());
                     }
-                    "stop_all" => tray_stop_all(app),
+                    "stop_all" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || tray_stop_all(&app));
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -1509,9 +1553,7 @@ pub fn run() {
                     .values()
                     .map(|p| p.pid)
                     .collect();
-                for pid in pids {
-                    kill_tree(pid);
-                }
+                kill_trees(&pids);
             }
         });
 }
@@ -1602,6 +1644,21 @@ mod tests {
     }
 
     #[test]
+    fn a_static_site_is_listed_along_with_its_subpages() {
+        let root = temp_test_dir("static-site");
+        fs::create_dir_all(root.join("portfolio/about")).unwrap();
+        fs::write(root.join("portfolio/index.html"), "").unwrap();
+        fs::write(root.join("portfolio/about/index.html"), "").unwrap();
+
+        let mut names: Vec<String> =
+            scan_dir(&root, 5, &HashSet::new()).into_iter().map(|p| p.name).collect();
+        names.sort();
+        assert_eq!(names, ["about", "portfolio"]);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn ports_are_read_from_urls_and_phrases() {
         assert_eq!(detect_port("Local:   http://localhost:5173/"), Some(5173));
         assert_eq!(detect_port("Server listening on port 5000"), Some(5000));
@@ -1609,6 +1666,8 @@ mod tests {
         assert_eq!(detect_port("listening on :4000"), Some(4000));
         assert_eq!(detect_port("Port 3000 is in use, trying another one..."), None);
         assert_eq!(detect_port("ready in 1200 ms"), None);
+        assert_eq!(detect_port("Connected to postgres://me:pw@localhost:5432/shop"), None);
+        assert_eq!(detect_port("redis://127.0.0.1:6379 ok, http://localhost:3000"), Some(3000));
     }
 
     #[test]
@@ -1629,6 +1688,19 @@ mod tests {
         assert!(resolve_static_path(root, "/..%5C..%5Csecret").is_none());
         assert!(resolve_static_path(root, "/C:/Windows/win.ini").is_none());
         assert!(resolve_static_path(root, "/%\u{e9}").is_some());
+    }
+
+    #[test]
+    fn folders_redirect_to_their_slash() {
+        let root = temp_test_dir("redirect");
+        fs::create_dir_all(root.join("docs")).unwrap();
+
+        assert_eq!(folder_redirect(&root, "/docs"), Some("/docs/".to_string()));
+        assert_eq!(folder_redirect(&root, "//docs?a=1"), Some("/docs/".to_string()));
+        assert_eq!(folder_redirect(&root, "/docs/"), None);
+        assert_eq!(folder_redirect(&root, "/app.css"), None);
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

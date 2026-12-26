@@ -1,10 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LogLine } from "../types";
 import { Icon } from "./Icon";
 
 const PROBLEM = /⚠|\berror\b|\bfailed\b|EADDRINUSE|-> [45]\d\d/i;
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false });
+
+// Memoized so new output doesn't re-render the lines already on screen.
+const Line = memo(function Line({ line }: { line: LogLine }) {
+  return (
+    <div className={`log-line ${PROBLEM.test(line.text) ? "problem" : ""}`}>
+      <time>{time(line.at)}</time>
+      <span>{line.text}</span>
+    </div>
+  );
+});
 
 interface Props {
   lines: LogLine[];
@@ -71,12 +81,7 @@ export function LogPane({ lines, placeholder, onClear }: Props) {
         {visible.length === 0 ? (
           <div className="log-placeholder">{needle ? "No matching lines." : placeholder}</div>
         ) : (
-          visible.map((l) => (
-            <div className={`log-line ${PROBLEM.test(l.text) ? "problem" : ""}`} key={l.id}>
-              <time>{time(l.at)}</time>
-              <span>{l.text}</span>
-            </div>
-          ))
+          visible.map((l) => <Line key={l.id} line={l} />)
         )}
       </div>
     </div>

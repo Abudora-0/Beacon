@@ -2,6 +2,19 @@
 
 All notable changes to Beacon are documented here.
 
+## [Unreleased]
+
+### Changed
+- Scrollbars are hidden throughout the app; scrolling works as before
+- Heavy output no longer slows the window down
+- Lighter website palette and a new port demo
+
+### Fixed
+- "Stop all" could freeze the window for a moment
+- The built-in static server kept waking while idle, and relative links broke on folder addresses typed without a trailing slash
+- A database address in the output could be taken for the server's port
+- A static site with pages in subfolders was listed as only those pages
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

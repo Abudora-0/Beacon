@@ -18,7 +18,8 @@
         "height": 840,
         "minWidth": 940,
         "minHeight": 620,
-        "maximized": true
+        "maximized": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --hide-scrollbars"
       }
     ],
     "security": {

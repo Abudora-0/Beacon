@@ -19,6 +19,8 @@ import type {
 } from "./types";
 
 const MAX_LOG_LINES = 1000;
+// A busy server prints faster than the window can redraw.
+const LOG_FLUSH_MS = 80;
 
 const idle = {
   status: "stopped",
@@ -46,6 +48,9 @@ export function useProjects() {
   latest.current = { projects, scripts, ports };
   const restartPending = useRef(new Set<string>());
   const logId = useRef(0);
+  const pendingLogs = useRef(new Map<string, LogLine[]>());
+  const flushTimer = useRef<number>(undefined);
+  const scanId = useRef(0);
 
   const logLine = useCallback(
     (text: string): LogLine => ({ id: ++logId.current, at: Date.now(), text }),
@@ -59,7 +64,29 @@ export function useProjects() {
     });
   }, []);
 
+  const flushLogs = useCallback(() => {
+    clearTimeout(flushTimer.current);
+    flushTimer.current = undefined;
+    const batch = pendingLogs.current;
+    if (batch.size === 0) return;
+    pendingLogs.current = new Map();
+    setProjects((prev) => {
+      const next = { ...prev };
+      for (const [path, lines] of batch) {
+        const p = next[path];
+        if (!p) continue;
+        next[path] = {
+          ...p,
+          logs: [...p.logs, ...lines].slice(-MAX_LOG_LINES),
+          status: p.status === "starting" ? "running" : p.status,
+        };
+      }
+      return next;
+    });
+  }, []);
+
   const scan = useCallback(async () => {
+    const id = ++scanId.current;
     setScanning(true);
     setError(null);
     try {
@@ -72,6 +99,8 @@ export function useProjects() {
         (await invoke<RunningInfo[]>("get_running")).map((r) => [r.path, r])
       );
 
+      // A newer scan has started since; its result is the one that counts.
+      if (id !== scanId.current) return;
       setProjects((prev) => {
         const next: Record<string, ProjectState> = {};
         // A running server stays listed even if its folder was removed, so it
@@ -104,8 +133,10 @@ export function useProjects() {
     } catch (e) {
       setError(String(e));
     } finally {
-      setScanning(false);
-      setLoaded(true);
+      if (id === scanId.current) {
+        setScanning(false);
+        setLoaded(true);
+      }
     }
   }, [roots, excluded]);
 
@@ -209,16 +240,18 @@ export function useProjects() {
   useEffect(() => {
     const unlisteners = [
       listen<{ path: string; line: string }>("project-log", ({ payload }) => {
-        const entry = logLine(payload.line);
-        patch(payload.path, (p) => ({
-          logs: [...p.logs, entry].slice(-MAX_LOG_LINES),
-          status: p.status === "starting" ? "running" : p.status,
-        }));
+        const lines = pendingLogs.current.get(payload.path) ?? [];
+        lines.push(logLine(payload.line));
+        if (lines.length > MAX_LOG_LINES) lines.shift();
+        pendingLogs.current.set(payload.path, lines);
+        flushTimer.current ??= window.setTimeout(flushLogs, LOG_FLUSH_MS);
       }),
       listen<{ path: string; port: number }>("project-port", ({ payload }) => {
         patch(payload.path, () => ({ port: payload.port, status: "running" }));
       }),
       listen<ExitInfo>("project-exited", ({ payload }) => {
+        // The last lines of output belong above the exit message.
+        flushLogs();
         const { path, unexpected, reason, code, port, install } = payload;
         const exit = code != null ? ` (code ${code})` : "";
         const message =
@@ -259,7 +292,7 @@ export function useProjects() {
     return () => {
       unlisteners.forEach((u) => u.then((off) => off()).catch(() => {}));
     };
-  }, [logLine, patch, start]);
+  }, [flushLogs, logLine, patch, start]);
 
   // Poll CPU and memory while anything is running.
   useEffect(() => {
@@ -322,7 +355,10 @@ export function useProjects() {
         else next[path] = port;
         return next;
       }),
-    clearLogs: (path: string) => patch(path, () => ({ logs: [] })),
+    clearLogs: (path: string) => {
+      pendingLogs.current.delete(path);
+      patch(path, () => ({ logs: [] }));
+    },
     loaded,
     canStart,
     start,
