@@ -83,11 +83,14 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Drives the uptime counter.
+  // Drives the uptime counter, only while there is one to drive.
+  const ticking = running.length > 0;
   useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [ticking]);
 
   async function addFolder() {
     const folder = await pickFolder("Choose a projects folder");
