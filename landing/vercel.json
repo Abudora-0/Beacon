@@ -5,12 +5,12 @@
   "redirects": [
     {
       "source": "/download",
-      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.0/Beacon_1.4.0_x64-setup.exe",
+      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.1/Beacon_1.4.1_x64-setup.exe",
       "permanent": false
     },
     {
       "source": "/download/msi",
-      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.0/Beacon_1.4.0_x64_en-US.msi",
+      "destination": "https://github.com/Abudora-0/Beacon/releases/download/v1.4.1/Beacon_1.4.1_x64_en-US.msi",
       "permanent": false
     }
   ],
