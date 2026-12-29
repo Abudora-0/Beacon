@@ -14,7 +14,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=005fb8" alt="">
-  <img src="https://img.shields.io/badge/License-MIT-005fb8.svg" alt="">
+  <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-005fb8.svg" alt="">
   <img src="https://img.shields.io/badge/platform-Windows-005fb8.svg" alt="">
 </p>
 
@@ -58,4 +58,4 @@ Node 项目需要 Node.js。
 
 - 这是简短版本。完整说明和编译方法请看[英文 README](../../README.md)。
 - 欢迎报告问题和提出建议：[CONTRIBUTING](../../CONTRIBUTING.md)
-- 许可证：[MIT](../../LICENSE)
+- 许可证：[PolyForm Noncommercial 1.0.0](../../LICENSE)（仅限非商业用途）

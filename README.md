@@ -8,7 +8,7 @@
 Beacon finds your dev servers, starts them with the right package manager, and shows their ports and output.
 
 [![Latest release](https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=005fb8)](https://github.com/Abudora-0/beacon/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-005fb8.svg)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-005fb8.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-005fb8.svg)](#)
 [![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri%202-005fb8.svg)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-005fb8.svg?logo=react&logoColor=white)](https://react.dev)
@@ -140,4 +140,4 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[PolyForm Noncommercial License 1.0.0](LICENSE). You can use, change and share it for free for noncommercial purposes. Selling it or using it commercially is not allowed.

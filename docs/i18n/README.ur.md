@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=005fb8" alt="">
-  <img src="https://img.shields.io/badge/License-MIT-005fb8.svg" alt="">
+  <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-005fb8.svg" alt="">
   <img src="https://img.shields.io/badge/platform-Windows-005fb8.svg" alt="">
 </p>
 
@@ -60,6 +60,6 @@
 
 - یہ مختصر ترجمہ ہے۔ مکمل تفصیل اور سورس سے بنانے کا طریقہ [انگریزی README](../../README.md) میں ہے۔
 - غلطی کی اطلاع اور تجاویز کا خیر مقدم ہے: [CONTRIBUTING](../../CONTRIBUTING.md)
-- لائسنس: [MIT](../../LICENSE)
+- لائسنس: [PolyForm Noncommercial 1.0.0](../../LICENSE) (صرف غیر تجارتی استعمال)
 
 </div>

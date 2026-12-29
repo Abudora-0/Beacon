@@ -14,7 +14,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/github/v/release/Abudora-0/beacon?label=download&color=005fb8" alt="">
-  <img src="https://img.shields.io/badge/License-MIT-005fb8.svg" alt="">
+  <img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-005fb8.svg" alt="">
   <img src="https://img.shields.io/badge/platform-Windows-005fb8.svg" alt="">
 </p>
 
@@ -58,4 +58,4 @@ Les projets Node ont besoin de Node.js.
 
 - Ceci est une version courte. Le [README en anglais](../../README.md) contient tous les détails et la compilation.
 - Les signalements de bugs et les idées sont bienvenus : [CONTRIBUTING](../../CONTRIBUTING.md)
-- Licence : [MIT](../../LICENSE)
+- Licence : [PolyForm Noncommercial 1.0.0](../../LICENSE) (usage non commercial uniquement)
